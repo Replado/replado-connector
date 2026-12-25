@@ -35,14 +35,12 @@ func (f *replado) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	switch r.URL.Path {
 	case "/api/connector/v1/login":
-		var body struct {
-			PreviousID string `json:"previous_id"`
-		}
+		body := map[string]interface{}{"previous_id": "Feld fehlt"}
 		json.NewDecoder(r.Body).Decode(&body)
-		f.previous = append(f.previous, body.PreviousID)
+		f.previous = append(f.previous, toStr(body["previous_id"]))
 		f.logins++
 		f.secret = "lc_" + itoa(f.logins)
-		if !f.continues || f.known == "" || body.PreviousID != f.known {
+		if !f.continues || f.known == "" || body["previous_id"] != f.known {
 			f.known = itoa(f.logins)
 		}
 		json.NewEncoder(w).Encode(map[string]string{"connector_id": f.known, "secret": f.secret})

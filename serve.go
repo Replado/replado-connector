@@ -312,13 +312,10 @@ func login(cl *http.Client, server, email, password, code string) (*Config, erro
 	}
 	body := map[string]interface{}{
 		"email": strings.TrimSpace(email), "password": password, "machine": host,
-		"os": osVersion(), "arch": runtime.GOARCH, "version": version, "tools": toolDefs,
+		"os": osVersion(), "arch": runtime.GOARCH, "version": version, "tools": toolDefs, "previous_id": old.ConnectorID,
 	}
 	if strings.TrimSpace(code) != "" {
 		body["code"] = strings.TrimSpace(code)
-	}
-	if old.ConnectorID != "" {
-		body["previous_id"] = old.ConnectorID
 	}
 	err = post(cl, server+"/api/connector/v1/login", "", body, &r)
 	if answeredWith(err, http.StatusUnauthorized, "zwei_faktor") {
