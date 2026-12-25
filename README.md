@@ -31,7 +31,7 @@ Frage und holt sie automatisch nach, sobald er wieder läuft. Auf den einzelnen 
    | `Replado-Connector.exe` | Windows 7, 8, 8.1, 10, 11 |
    | `Replado-Connector-Vista.exe` | Windows Vista |
    | `Replado-Connector-macOS.zip` | macOS 10.13 und neuer, Intel und Apple-Chip |
-   | `replado-connector-linux-amd64.tar.gz`, `…-arm64.tar.gz` | Linux |
+   | `replado-connector-linux-amd64.tar.gz`, `…-arm64.tar.gz` | Linux ab Kernel 3.2 |
 
    `SHA256SUMS.txt` enthält die Prüfsummen.
 2. Starten. Im Browser öffnet sich die Einrichtung. Sie ist nur auf diesem PC erreichbar
@@ -42,11 +42,15 @@ Frage und holt sie automatisch nach, sobald er wieder läuft. Auf den einzelnen 
 
 Nach der Anmeldung richtet sich der Connector als Hintergrunddienst des Benutzers ein, ohne Administratorrechte:
 
-| System | Ort | Autostart |
+| System | Ort | Er startet |
 |---|---|---|
-| Windows | `%LOCALAPPDATA%\Replado` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
-| macOS | `~/Library/Application Support/Replado` | LaunchAgent `com.replado.connector` |
-| Linux | `~/.config/replado-connector` | systemd-Benutzerdienst, sonst XDG-Autostart |
+| Windows | `%LOCALAPPDATA%\Replado` | bei der Anmeldung an Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) |
+| macOS | `~/Library/Application Support/Replado` | bei der Anmeldung am Mac (LaunchAgent `com.replado.connector`) |
+| Linux mit Bildschirm | `~/.config/replado-connector` | bei der Anmeldung (systemd-Benutzerdienst, sonst XDG-Autostart) |
+| Linux ohne Bildschirm | `~/.config/replado-connector` | mit dem Rechner, auch ohne Anmeldung (systemd mit `enable-linger`, sonst cron `@reboot`) |
+
+Ob und wann er startet, steht auf der Einrichtungsseite unter „Automatischer Start“ und in `replado-connector status`.
+Öffnet jemand später noch einmal eine ältere heruntergeladene Datei (ab 0.6.0), bleibt die neuere installierte Fassung.
 
 Unter Windows zeigt ein Symbol neben der Uhr, ob der Connector mit Replado verbunden ist (farbig) oder nicht (grau).
 Ein Klick öffnet die Einrichtung, ein Rechtsklick zeigt den Zustand und „Connector beenden“. Die Einrichtung ist außerdem
@@ -62,13 +66,49 @@ replado-connector status
 replado-connector log
 ```
 
-Das Passwort kommt aus der Eingabe oder aus `REPLADO_PASSWORD`. `replado-connector` ohne Angabe zeigt alle Befehle.
+Das Passwort kommt aus der Eingabe oder aus `REPLADO_PASSWORD`. `replado-connector` ohne Angabe öffnet die
+Einrichtung im Browser, ein unbekannter Befehl zeigt alle Befehle.
+
+Der Connector läuft danach auch, wenn niemand angemeldet ist, und startet mit dem Rechner. Dafür schaltet er
+`loginctl enable-linger` für den eigenen Benutzer ein. Erlaubt der Rechner das nicht ohne Administrator, sagt der
+Connector es und nennt den Befehl, der noch fehlt. Ohne systemd trägt er sich mit `@reboot` in cron ein; vorhandene
+Einträge bleiben, wie sie sind. `uninstall` entfernt den Eintrag wieder. Den Dauerbetrieb des Benutzers schaltet
+`loginctl disable-linger` aus, falls ihn kein anderes Programm braucht. Wurde der Connector vor Version 0.6.0
+eingerichtet, genügt einmal `~/.config/replado-connector/replado-connector install`.
+
+### Ohne Anmeldung (Windows-Server)
+
+Unter Windows startet der Connector erst, wenn sich der Benutzer anmeldet. Auf einem Server, an dem sich selten jemand
+anmeldet, übernimmt die Windows-Aufgabenplanung den Start:
+
+1. Den Connector wie oben einrichten, mit dem Benutzerkonto, unter dem er laufen soll.
+2. In Windows die **Aufgabenplanung** öffnen und rechts auf **Aufgabe erstellen** klicken.
+3. Allgemein: Name „Replado Connector“ eintragen und **Unabhängig von der Benutzeranmeldung ausführen** wählen. Das
+   Benutzerkonto bleibt, wie es ist.
+4. Trigger: **Neu** und dann **Beim Start** wählen.
+5. Aktionen: **Neu**, als Programm `replado-connector.exe` aus `%LOCALAPPDATA%\Replado` mit vollem Pfad und als Argument
+   `serve` eintragen. Die Einrichtungsseite zeigt den fertigen Pfad.
+6. Einstellungen: den Haken entfernen, der die Aufgabe nach 3 Tagen beendet.
+7. Mit OK speichern und das Windows-Kennwort eingeben.
+
+Meldet sich später jemand an, bleibt es bei dem einen Connector, ein zweiter beendet sich sofort. Das Symbol neben der
+Uhr fehlt dann, die Einrichtung öffnet sich weiter über das Startmenü. Liegen die Daten auf einem anderen Rechner, den
+Ordner als `\\Server\Freigabe` freigeben. Verbundene Netzlaufwerke wie `Z:` gibt es ohne Anmeldung nicht. Wer den
+Connector später entfernt, löscht zuerst diese Aufgabe.
 
 ## Formate
 
-- Paradox (`.DB`): Topfakt und viele Programme mit der Borland Database Engine. Passwortgeschützte Tabellen
-  werden erkannt, aber nicht gelesen.
-- dBase, FoxPro, Clipper (`.DBF`), noch ohne Memo-Dateien.
+- Paradox (`.DB`) ab Version 3.0: Topfakt und viele Programme mit der Borland Database Engine. Alle Feldtypen außer
+  Bildern und anderen Binärdaten. Von Memo-Feldern nur der Anfang, der in der Tabelle selbst steht. Passwortgeschützte
+  Tabellen werden erkannt, aber nicht gelesen.
+- dBase III bis V, FoxPro, Clipper (`.DBF`), auch lange Textfelder aus Clipper, noch ohne Memo-Dateien.
+
+Der Connector liest Satz für Satz und lädt große Tabellen nie ganz in den Speicher. Bis zu 64 MB kleinerer Tabellen
+hält er zwei Minuten bereit, damit mehrere Fragen hintereinander schnell gehen.
+
+Passt die Satzlänge einer Tabelle nicht zu ihren Feldern, liest er sie nicht, statt falsche Werte zu liefern. Ist eine
+Tabelle beschädigt, gesperrt oder verschwunden, nennt er sie mit Namen und sucht in den übrigen weiter. Ist ein ganzer
+Ordner gerade nicht erreichbar, versucht er es nach einer Minute wieder, danach in größeren Abständen.
 
 ## Werkzeuge für die KI
 
@@ -76,6 +116,9 @@ Das Passwort kommt aus der Eingabe oder aus `REPLADO_PASSWORD`. `replado-connect
 `search` (Volltext). Replado prüft jeden Aufruf vorher: Die Quelle muss in einem freigegebenen Ordner liegen und
 darf nicht gesperrt sein, die Tabelle muss es geben, das Limit ist höchstens 50 Zeilen. Der Connector prüft
 dasselbe noch einmal.
+
+Konnte er eine Tabelle nicht oder nicht ganz lesen, steht sie im Ergebnis unter `errors` (Tabelle und Grund). Findet
+eine Suche nichts und war dabei nicht alles lesbar, antwortet er mit einem Fehler statt mit einem leeren Ergebnis.
 
 ## Protokoll zwischen Connector und Replado
 
@@ -90,8 +133,17 @@ Replado speichert den Zugang nur als Hash.
 | `/api/connector/v1/update` | `version`, `target` | `allowed` |
 | `/api/connector/v1/logout` | | 204 |
 
-`sources` und `folders` kommen nur mit, wenn sich etwas geändert hat. 401 bei `poll` heißt: Der Connector wurde in
-Replado entfernt. `known` enthält Beschreibungen bekannter Software, damit die KI die Tabellen versteht.
+`sources` und `folders` kommen nur mit, wenn sich etwas geändert hat. `known` enthält Beschreibungen bekannter Software,
+damit die KI die Tabellen versteht.
+
+401 mit der Kopfzeile `X-Replado-Code: connector_abgemeldet` heißt: Der Connector wurde in Replado entfernt. Nur dann
+verwirft er seinen Zugang. Jedes andere 401, etwa von einem Proxy, gilt als vorübergehende Störung: Er behält den
+Zugang, versucht es weiter und bietet auf der Einrichtungsseite **Neu anmelden** an. Die freigegebenen Ordner bleiben
+in beiden Fällen erhalten.
+
+Die Einstellungen stehen in `connector.json` neben dem Programm. Der Connector ersetzt die Datei immer als Ganzes und
+erst, wenn die neue auf der Festplatte steht. Lässt sie sich nicht lesen, speichert er nichts. Ist sie beschädigt, hebt
+er sie bei der nächsten Anmeldung als `connector.json.defekt` auf.
 
 ## Updates
 
@@ -103,8 +155,9 @@ Der installierte Connector sucht drei Minuten nach dem Start und danach alle sec
    Signatur passiert nichts. Den privaten Schlüssel hat nur der Herausgeber.
 3. Ist die Version neuer, fragt er Replado (`/api/connector/v1/update`). Der Admin kann automatische Updates je PC
    unter Datenquellen abschalten. Replado vermerkt jedes Update im Audit-Log.
-4. Er lädt die passende Datei, vergleicht ihre SHA-256-Prüfsumme mit `update.json`, startet die neue Datei probeweise
-   mit `version` und tauscht sie erst dann aus. Die vorige Version bleibt als `.alt` liegen.
+4. Er lädt die passende Datei, vergleicht ihre SHA-256-Prüfsumme mit `update.json`, schreibt sie vollständig auf die
+   Festplatte, startet sie probeweise mit `version` und tauscht sie erst dann aus. Die vorige Version bleibt als `.alt`
+   liegen.
 5. Er startet neu und vermerkt das Update in seinem Protokoll.
 
 ## Entwicklung
@@ -112,12 +165,23 @@ Der installierte Connector sucht drei Minuten nach dem Start und danach alle sec
 Der Code nutzt nur die Standardbibliothek und läuft mit Go 1.10 (für Vista) bis zur aktuellen Version.
 Funktionen neuer als Go 1.10 bitte nicht verwenden.
 
+| Paket | gebaut mit | Grund |
+|---|---|---|
+| Windows Vista | Go 1.10 | letzte Fassung für Vista |
+| Windows 7 bis 11, macOS | Go 1.20 | letzte Fassung für Windows 7 und 8 und für macOS 10.13 |
+| Linux | aktuelles Go | bekommt weiter Sicherheitsupdates |
+
+Die genauen Fassungen stehen oben im `Makefile` und in `.github/workflows/tests.yml`. GitHub prüft damit jeden Push und
+zusätzlich unter Windows.
+
 ```
 make test        # go vet und Tests mit Race-Prüfung
-make test-alt    # dieselben Tests mit Go 1.10 und Go 1.20 in Docker
+make test-alt    # dieselben Tests in Docker mit allen Go-Fassungen, aus denen die Pakete entstehen
 make all         # Tests und alle Pakete nach dist/
-make release     # wie all, dazu update.json und Signatur (Schlüssel in ~/.replado/connector-update-key.pem)
+make release     # test-alt und all, dazu update.json und Signatur (Schlüssel in ~/.replado/connector-update-key.pem)
 ```
+
+`make release` bricht ab, solange nicht alles committet ist.
 
 Zu einem Release gehören alle Dateien aus `dist/`, auch `update.json` und `update.json.sig`.
 
