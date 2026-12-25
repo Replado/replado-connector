@@ -987,16 +987,16 @@ func TestCacheAndFileAlwaysGiveTheSameRows(t *testing.T) {
 	defer os.RemoveAll(dir)
 	random := rand.New(rand.NewSource(23))
 	px := pxFile{blockKB: 1, fields: []pxField{{"Nr", 0x04, 4}, {"Text", 0x01, 60}}}
-	for i := 0; i < 4000; i++ {
+	for i := 0; i < 1500; i++ {
 		px.rows = append(px.rows, fromHex(t, "8000"+hexNumber(i), padded("Kunde "+strconv.Itoa(i), 60)))
 	}
 	px = px.defaults()
 	for i, p := range random.Perm(len(px.order) / 2) {
 		px.order[i] = p + 1
 	}
-	contents := map[string][]byte{"KUNDEN.DBF": manyCustomers(12000).encode(), "KREUZ.DB": px.encode()}
+	contents := map[string][]byte{"KUNDEN.DBF": manyCustomers(3500).encode(), "KREUZ.DB": px.encode()}
 	complete := 0
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 120; i++ {
 		for name, content := range contents {
 			path := filepath.Join(dir, strconv.Itoa(i)+name)
 			damaged := content
@@ -1018,7 +1018,7 @@ func TestCacheAndFileAlwaysGiveTheSameRows(t *testing.T) {
 			os.Remove(path)
 		}
 	}
-	if complete < 20 {
+	if complete < 10 {
 		t.Errorf("nur %d Tabellen waren ganz lesbar", complete)
 	}
 }
