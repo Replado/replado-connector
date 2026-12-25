@@ -1,0 +1,53 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux mit Go 1.10, 1.20 und aktuell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Quelltext holen (checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Aktuelles Go einrichten (setup-go v7.1.0)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: go vet und Tests mit Race-Prüfung
+        run: make test
+      - name: Tests mit den Fassungen, aus denen die Pakete entstehen
+        run: make test-alt
+
+  windows:
+    name: Windows, 32 Bit
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      GOARCH: "386"
+    steps:
+      - name: Quelltext holen (checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Go für Windows 7 einrichten (setup-go v7.1.0)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.20.14"
+          cache: false
+      - name: go vet
+        run: go vet ./...
+      - name: Tests, ohne den Test der Unix-Dateirechte
+        run: go test -skip TestLoginPollAndAnswerAgainstReplado ./...
