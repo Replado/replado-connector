@@ -70,6 +70,14 @@ const uiHTML = `<!doctype html>
       <p id="autostart-hint" class="small muted" hidden></p>
     </div>
     <p class="footer-actions"><button type="button" id="logout" class="link">Abmelden und Verbindung trennen</button></p>
+    <div id="leave" class="card" role="group" aria-labelledby="h-leave" hidden>
+      <h2 id="h-leave">Verbindung wirklich trennen?</h2>
+      <p>Replado kann dann nicht mehr auf diesem Rechner nachsehen. In Replado verschwinden der Eintrag dieses Rechners und seine festen Zuordnungen zu Kunden. Die Kunden selbst bleiben. Das Trennen lässt sich nicht rückgängig machen.</p>
+      <p>Die Dateien Ihrer Software und die Liste der freigegebenen Ordner bleiben unverändert.</p>
+      <div class="actions">
+        <button type="button" id="leave-confirm">Verbindung trennen</button><button type="button" id="leave-cancel" class="link">Abbrechen</button>
+      </div>
+    </div>
   </div>
 
   <div id="view-folders" class="view" role="tabpanel" aria-labelledby="tab-folders" tabindex="-1" hidden>
@@ -502,6 +510,11 @@ const uiJS = `(function () {
     if (wanted) $('password').focus(); else $('relogin').focus();
   }
 
+  function askLeave(wanted) {
+    show($('leave'), wanted);
+    $(wanted ? 'leave-cancel' : 'logout').focus();
+  }
+
   function run(action, data, after) {
     showError('');
     api(action, data, function (s) {
@@ -645,7 +658,12 @@ const uiJS = `(function () {
       $('tab-' + VIEWS[i]).onclick = function () { select(this.getAttribute('data-view'), false); };
       $('tab-' + VIEWS[i]).onkeydown = tabKeys;
     }
-    $('logout').onclick = function () { run('logout'); };
+    $('logout').onclick = function () { askLeave(true); };
+    $('leave-cancel').onclick = function () { askLeave(false); };
+    $('leave-confirm').onclick = function () {
+      show($('leave'), false);
+      run('logout');
+    };
     $('relogin').onclick = function () { askLogin(true); };
     $('cancel-login').onclick = function () { askLogin(false); };
     $('autostart-repair').onclick = function () { run('autostart'); };

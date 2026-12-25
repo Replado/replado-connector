@@ -312,6 +312,17 @@ func TestHiddenElementsAreAlsoHiddenByTheScript(t *testing.T) {
 	}
 }
 
+func TestDisconnectingAsksFirstAndNamesWhatIsLost(t *testing.T) {
+	for _, want := range []string{`id="leave" class="card" role="group"`, "Die Kunden selbst bleiben", `id="leave-confirm"`, `id="leave-cancel"`} {
+		if !strings.Contains(uiHTML, want) {
+			t.Errorf("Seite enthält %s nicht", want)
+		}
+	}
+	if strings.Contains(uiJS, "$('logout').onclick = function () { run('logout')") {
+		t.Error("ein einzelner Klick trennt die Verbindung")
+	}
+}
+
 func TestPageOffersANewLoginAndTheAutomaticStart(t *testing.T) {
 	for _, want := range []string{`id="login-notice"`, `id="relogin"`, `id="cancel-login"`, `id="unreadable"`, `id="autostart-text"`, `id="autostart-steps"`} {
 		if !strings.Contains(uiHTML, want) {
