@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,7 +15,7 @@ import (
 type TableInfo struct {
 	Name   string `json:"name"`
 	Format string `json:"format"`
-	Rows   int    `json:"rows"`
+	Rows   int64  `json:"rows"`
 	Locked bool   `json:"password_protected,omitempty"`
 	file   string
 }
@@ -32,29 +33,95 @@ var skipDirs = map[string]bool{
 	"windows": true, "$recycle.bin": true, "system volume information": true, "recycler": true,
 	"temp": true, "tmp": true, "node_modules": true, ".git": true, "winsxs": true,
 	"microsoft.net": true, "windowsapps": true, "msocache": true, "programdata\\microsoft": true,
-	"inetcache": true, "temporary internet files": true, "cache": true,
+	"inetcache": true, "temporary internet files": true, "cache": true, "lost+found": true,
 }
 
 const maxDepth = 9
 
 var (
-	sources   []*Source
-	sourcesMu sync.Mutex
-	lastScan  time.Time
+	sources    []*Source
+	unreadable []string
+	sourcesMu  sync.Mutex
 )
 
 func Scan(paths []string) []*Source {
-	out := scanOnly(paths)
+	out, missed := scanFolders(paths)
 	sourcesMu.Lock()
-	sources = out
-	lastScan = time.Now()
-	sourcesMu.Unlock()
-	return out
+	defer sourcesMu.Unlock()
+	sources, unreadable = withMissed(out, sources, missed), missed
+	return sources
+}
+
+func withMissed(found, before []*Source, missed []string) []*Source {
+	have := map[string]bool{}
+	for _, s := range found {
+		have[s.ID] = true
+	}
+	for _, s := range before {
+		for _, p := range missed {
+			if !have[s.ID] && inside(s.Path, p) {
+				have[s.ID] = true
+				found = append(found, s)
+			}
+		}
+	}
+	return found
+}
+
+func getUnreadable() []string {
+	sourcesMu.Lock()
+	defer sourcesMu.Unlock()
+	return unreadable
 }
 
 func scanOnly(roots []string) []*Source {
+	out, _ := scanFolders(roots)
+	return out
+}
+
+func sniffTable(path string, until time.Time) (*TableInfo, error) {
+	head := make([]byte, 0x78)
+	err := whileBusy(until, func() error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		n, err := io.ReadFull(f, head)
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			head, err = head[:n], nil
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(filepath.Ext(path), ".db") {
+		if h, ok := parsePxHeader(head); ok {
+			return &TableInfo{Name: tableName(path), Format: "paradox", Rows: h.numRecords, Locked: h.encrypted, file: path}, nil
+		}
+	} else if h, ok := parseDBFHeader(head); ok {
+		return &TableInfo{Name: tableName(path), Format: "dbf", Rows: h.numRecords, file: path}, nil
+	}
+	return nil, nil
+}
+
+func knownTable(path string) *TableInfo {
+	for _, s := range getSources() {
+		for _, t := range s.Tables {
+			if t.file == path {
+				return &TableInfo{Name: t.Name, Format: t.Format, Rows: t.Rows, Locked: t.Locked, file: path}
+			}
+		}
+	}
+	return nil
+}
+
+func scanFolders(roots []string) ([]*Source, []string) {
 	byDir := map[string][]TableInfo{}
 	newest := map[string]time.Time{}
+	var missed []string
+	until := time.Now().Add(lockPatience)
 	for _, root := range roots {
 		if abs, err := filepath.Abs(root); err == nil {
 			root = abs
@@ -62,6 +129,7 @@ func scanOnly(roots []string) []*Source {
 		base := strings.Count(root, string(os.PathSeparator))
 		filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 			if err != nil {
+				missed = append(missed, p)
 				if fi != nil && fi.IsDir() {
 					return filepath.SkipDir
 				}
@@ -80,20 +148,17 @@ func scanOnly(roots []string) []*Source {
 			if fi.Mode()&os.ModeSymlink != 0 || fi.Size() < 32 {
 				return nil
 			}
-			var ti *TableInfo
 			switch strings.ToLower(filepath.Ext(p)) {
-			case ".db":
-				if h, ok := sniffParadox(p); ok {
-					ti = &TableInfo{Format: "paradox", Rows: h.numRecords, Locked: h.encrypted}
-				}
-			case ".dbf":
-				if h, ok := sniffDBF(p); ok {
-					ti = &TableInfo{Format: "dbf", Rows: h.numRecords}
-				}
+			case ".db", ".dbf":
+			default:
+				return nil
+			}
+			ti, err := sniffTable(p, until)
+			if err != nil {
+				missed = append(missed, p)
+				ti = knownTable(p)
 			}
 			if ti != nil {
-				ti.Name = strings.TrimSuffix(fi.Name(), filepath.Ext(fi.Name()))
-				ti.file = p
 				d := filepath.Dir(p)
 				byDir[d] = append(byDir[d], *ti)
 				if fi.ModTime().After(newest[d]) {
@@ -105,7 +170,7 @@ func scanOnly(roots []string) []*Source {
 	}
 	var out []*Source
 	for d, ts := range byDir {
-		total := 0
+		total := int64(0)
 		for _, t := range ts {
 			total += t.Rows
 		}
@@ -126,7 +191,7 @@ func scanOnly(roots []string) []*Source {
 		}
 		return out[i].Changed > out[j].Changed
 	})
-	return out
+	return out, missed
 }
 
 var (

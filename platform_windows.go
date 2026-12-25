@@ -19,12 +19,22 @@ var (
 	procAttachConsole    = kernel32.NewProc("AttachConsole")
 	procGetLogicalDrives = kernel32.NewProc("GetLogicalDrives")
 	procGetDriveType     = kernel32.NewProc("GetDriveTypeW")
-	procCreateMutex      = kernel32.NewProc("CreateMutexW")
+	procLockFileEx       = kernel32.NewProc("LockFileEx")
+	procUnlockFileEx     = kernel32.NewProc("UnlockFileEx")
+	procMoveFileEx       = kernel32.NewProc("MoveFileExW")
 	procMessageBox       = user32.NewProc("MessageBoxW")
 	procRtlGetVersion    = ntdll.NewProc("RtlGetVersion")
 )
 
-const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+const (
+	runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+
+	lockExclusiveNow     = 0x2 | 0x1
+	moveReplaceSynced    = 0x1 | 0x8
+	errorSharing         = syscall.Errno(32)
+	errorLocked          = syscall.Errno(33)
+	errorLockUnavailable = syscall.Errno(997)
+)
 
 func exeName() string { return "replado-connector.exe" }
 
@@ -93,17 +103,39 @@ func defaultRoots() []string {
 	return roots
 }
 
-func singleInstance() bool {
-	name, _ := syscall.UTF16PtrFromString(`Local\ReplaDoConnector`)
-	h, _, err := procCreateMutex.Call(0, 0, uintptr(unsafe.Pointer(name)))
-	if h == 0 {
-		return true
+func lockFile(f *os.File) error {
+	r, _, err := procLockFileEx.Call(f.Fd(), lockExclusiveNow, 0, 1, 0, uintptr(unsafe.Pointer(&syscall.Overlapped{})))
+	if r == 0 {
+		return err
 	}
-	if e, ok := err.(syscall.Errno); ok && e == 183 {
-		syscall.CloseHandle(syscall.Handle(h))
-		return false
+	return nil
+}
+
+func unlockFile(f *os.File) {
+	procUnlockFileEx.Call(f.Fd(), 0, 1, 0, uintptr(unsafe.Pointer(&syscall.Overlapped{})))
+}
+
+func fileLocked(err error) bool {
+	errno, ok := cause(err).(syscall.Errno)
+	return ok && (errno == errorSharing || errno == errorLocked || errno == errorLockUnavailable)
+}
+
+func fileBusy(err error) bool { return fileLocked(err) || os.IsPermission(err) }
+
+func renameSynced(from, to string) error {
+	source, err := syscall.UTF16PtrFromString(from)
+	if err != nil {
+		return err
 	}
-	return true
+	target, err := syscall.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	r, _, err := procMoveFileEx.Call(uintptr(unsafe.Pointer(source)), uintptr(unsafe.Pointer(target)), moveReplaceSynced)
+	if r == 0 {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
 }
 
 func showMessage(title, text string) {

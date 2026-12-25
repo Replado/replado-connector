@@ -3,36 +3,29 @@ package main
 import (
 	"encoding/binary"
 	"io"
-	"io/ioutil"
 	"math"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-func readFileShared(path string) ([]byte, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if st.Size() > 1<<29 {
-		return nil, errf("Datei zu groß für den Prototyp: %s", filepath.Base(path))
-	}
-	return ioutil.ReadFile(path)
-}
+const (
+	dbfDeleted   = '*'
+	dbfEnd       = 0x1A
+	julianOffset = 1721425
+)
 
 type dbfHeader struct {
-	version            byte
-	numRecords, hdrLen int
-	recLen, ldid       int
+	version        byte
+	numRecords     int64
+	hdrLen, recLen int
+	ldid           int
 }
 
 func parseDBFHeader(b []byte) (*dbfHeader, bool) {
 	if len(b) < 32 {
 		return nil, false
 	}
-	h := &dbfHeader{version: b[0], numRecords: le32(b, 4), hdrLen: le16(b, 8), recLen: le16(b, 10), ldid: int(b[29])}
+	h := &dbfHeader{version: b[0], numRecords: int64(binary.LittleEndian.Uint32(b[4:])), hdrLen: le16(b, 8), recLen: le16(b, 10), ldid: int(b[29])}
 	switch h.version {
 	case 0x02, 0x03, 0x04, 0x05, 0x30, 0x31, 0x32, 0x43, 0x63, 0x83, 0x8B, 0x8E, 0xCB, 0xF5, 0xFB:
 	default:
@@ -48,19 +41,6 @@ func parseDBFHeader(b []byte) (*dbfHeader, bool) {
 	return h, true
 }
 
-func sniffDBF(path string) (*dbfHeader, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	b := make([]byte, 32)
-	if _, err := io.ReadFull(f, b); err != nil {
-		return nil, false
-	}
-	return parseDBFHeader(b)
-}
-
 var ldidCP = map[int]int{0x01: 437, 0x02: 850, 0x03: 1252, 0x37: 850, 0x57: 1252, 0x58: 1252, 0x59: 1252, 0x64: 852, 0xC8: 1250, 0xC9: 1251}
 
 type dbfField struct {
@@ -69,59 +49,86 @@ type dbfField struct {
 	size, dec int
 }
 
-func readDBF(path string) (*Table, error) {
-	b, err := readFileShared(path)
+func dbfFields(b []byte) []dbfField {
+	var fs []dbfField
+	for p := 32; p+32 <= len(b) && b[p] != 0x0D; p += 32 {
+		fs = append(fs, dbfField{name: string(trimNul(b[p : p+11])), typ: b[p+11], size: int(b[p+16]), dec: int(b[p+17])})
+	}
+	return fs
+}
+
+func isDBFText(typ byte) bool { return typ == 'C' || typ == 'V' }
+
+func dbfColumns(fs []dbfField, longText bool) ([]column, int) {
+	var cols []column
+	offset := 1
+	for _, f := range fs {
+		c := column{kind: f.typ, offset: offset, size: f.size}
+		if longText && f.typ == 'C' {
+			c.size += f.dec << 8
+		}
+		if isDBFText(f.typ) {
+			c.text = c.size
+		}
+		cols = append(cols, c)
+		offset += c.size
+	}
+	return cols, offset
+}
+
+type dbfLayout struct {
+	start   int64
+	recLen  int
+	records int64
+}
+
+func openDBF(d *tableData) (*Table, error) {
+	b, err := d.at(0, 32)
 	if err != nil {
 		return nil, err
 	}
 	h, ok := parseDBFHeader(b)
-	if !ok || h.hdrLen > len(b) {
-		return nil, errf("keine DBF-Tabelle: %s", path)
+	if !ok {
+		return nil, problemLayout
 	}
-	var fs []dbfField
-	for p := 32; p+32 <= h.hdrLen && b[p] != 0x0D; p += 32 {
-		n := b[p : p+11]
-		e := 0
-		for e < len(n) && n[e] != 0 {
-			e++
-		}
-		fs = append(fs, dbfField{name: string(n[:e]), typ: b[p+11], size: int(b[p+16]), dec: int(b[p+17])})
+	if b, err = d.at(0, h.hdrLen); err != nil {
+		return nil, err
 	}
-	if len(fs) == 0 {
-		return nil, errf("DBF ohne Felder")
+	fs := dbfFields(b)
+	cols, recLen := dbfColumns(fs, true)
+	if recLen != h.recLen {
+		cols, recLen = dbfColumns(fs, false)
+	}
+	if len(fs) == 0 || recLen != h.recLen {
+		return nil, problemLayout
 	}
 	cp, ok := ldidCP[h.ldid]
 	if !ok {
-		end := h.hdrLen + 64*1024
-		if end > len(b) {
-			end = len(b)
+		if cp, err = d.guessCodepage(int64(h.hdrLen)); err != nil {
+			return nil, err
 		}
-		cp = guessCP(b[h.hdrLen:end])
 	}
-	t := &Table{Name: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Format: "dbf", Codepage: cp}
+	t := &Table{Format: "dbf", Codepage: cp, columns: cols, data: d, layout: &dbfLayout{start: int64(h.hdrLen), recLen: h.recLen, records: h.numRecords}}
 	for _, f := range fs {
-		t.Fields = append(t.Fields, Field{Name: f.name, Type: dbfTypeName(f.typ)})
-	}
-	for r := 0; r < h.numRecords; r++ {
-		ro := h.hdrLen + r*h.recLen
-		if ro+h.recLen > len(b) {
-			break
-		}
-		if b[ro] == '*' {
-			continue
-		}
-		row := make([]interface{}, len(fs))
-		fo := ro + 1
-		for i, f := range fs {
-			if fo+f.size > ro+h.recLen {
-				break
-			}
-			row[i] = dbfValue(f, b[fo:fo+f.size], cp)
-			fo += f.size
-		}
-		t.Rows = append(t.Rows, row)
+		t.Fields = append(t.Fields, Field{Name: decodeCP([]byte(f.name), cp), Type: dbfTypeName(f.typ)})
 	}
 	return t, nil
+}
+
+func (l *dbfLayout) walk(d *tableData, visit func(rec []byte) bool) error {
+	for r := int64(0); r < l.records; r++ {
+		rec, err := d.at(l.start+r*int64(l.recLen), l.recLen)
+		if err == io.ErrUnexpectedEOF || (err == nil && rec[0] == dbfEnd) {
+			return problemIncomplete(r, l.records)
+		}
+		if err != nil {
+			return err
+		}
+		if rec[0] != dbfDeleted && !visit(rec) {
+			return nil
+		}
+	}
+	return nil
 }
 
 func dbfTypeName(t byte) string {
@@ -144,37 +151,14 @@ func dbfTypeName(t byte) string {
 	return "binary"
 }
 
-func dbfValue(f dbfField, d []byte, cp int) interface{} {
-	switch f.typ {
-	case 'C', 'V':
-		return strings.TrimSpace(decodeCP(trimNul(d), cp))
+func (l *dbfLayout) value(c column, d []byte) interface{} {
+	switch c.kind {
 	case 'N', 'F':
-		s := strings.TrimSpace(string(trimNul(d)))
-		if s == "" || strings.Trim(s, "*") == "" {
-			return nil
-		}
-		v, err := strconv.ParseFloat(strings.Replace(s, ",", ".", -1), 64)
-		if err != nil {
-			return nil
-		}
-		if f.dec == 0 && v == math.Trunc(v) {
-			return int64(v)
-		}
-		return v
+		return dbfNumber(strings.TrimSpace(string(trimNul(d))))
 	case 'D':
-		s := string(d)
-		if len(s) != 8 || strings.TrimSpace(s) == "" || s == "00000000" {
-			return nil
-		}
-		return s[0:4] + "-" + s[4:6] + "-" + s[6:8]
+		return dbfDate(string(d))
 	case 'L':
-		switch d[0] {
-		case 'T', 't', 'Y', 'y', 'J', 'j':
-			return true
-		case 'F', 'f', 'N', 'n':
-			return false
-		}
-		return nil
+		return dbfBool(d)
 	case 'I', '+':
 		if len(d) == 4 {
 			return int64(int32(binary.LittleEndian.Uint32(d)))
@@ -185,44 +169,53 @@ func dbfValue(f dbfField, d []byte, cp int) interface{} {
 		}
 	case 'B', 'O':
 		if len(d) == 8 {
-			return round4(math.Float64frombits(binary.LittleEndian.Uint64(d)))
+			return number(math.Float64frombits(binary.LittleEndian.Uint64(d)))
 		}
 	case 'T', '@':
 		if len(d) == 8 {
-			jd := int(int32(binary.LittleEndian.Uint32(d)))
-			ms := int(int32(binary.LittleEndian.Uint32(d[4:])))
-			if jd == 0 {
-				return nil
-			}
-			l := jd + 68569
-			n := 4 * l / 146097
-			l = l - (146097*n+3)/4
-			i := 4000 * (l + 1) / 1461001
-			l = l - 1461*i/4 + 31
-			j := 80 * l / 2447
-			day := l - 2447*j/80
-			l = j / 11
-			month := j + 2 - 12*l
-			year := 100*(n-49) + i + l
-			return pad(year, 4) + "-" + pad(month, 2) + "-" + pad(day, 2) + " " + pad(ms/3600000, 2) + ":" + pad(ms/60000%60, 2) + ":" + pad(ms/1000%60, 2)
+			return dbfMoment(int64(int32(binary.LittleEndian.Uint32(d))), int64(int32(binary.LittleEndian.Uint32(d[4:]))))
 		}
 	}
 	return nil
 }
 
-func trimNul(d []byte) []byte {
-	for i, c := range d {
-		if c == 0 {
-			return d[:i]
-		}
+func dbfNumber(s string) interface{} {
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n
 	}
-	return d
+	v, err := strconv.ParseFloat(strings.Replace(s, ",", ".", -1), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return v
 }
 
-func pad(v, n int) string {
-	s := strconv.Itoa(v)
-	for len(s) < n {
-		s = "0" + s
+func dbfDate(s string) interface{} {
+	if len(s) != 8 || s == "00000000" {
+		return nil
 	}
-	return s
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return nil
+		}
+	}
+	return s[0:4] + "-" + s[4:6] + "-" + s[6:8]
+}
+
+func dbfBool(d []byte) interface{} {
+	if len(d) == 0 {
+		return nil
+	}
+	switch d[0] {
+	case 'T', 't', 'Y', 'y', 'J', 'j':
+		return true
+	case 'F', 'f', 'N', 'n':
+		return false
+	}
+	return nil
+}
+
+func dbfMoment(julian, millis int64) interface{} {
+	seconds := (millis + 500) / 1000
+	return momentText(julian-julianOffset+seconds/86400, seconds%86400*1000)
 }

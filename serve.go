@@ -25,15 +25,17 @@ const (
 	pollTimeout   = 75 * time.Second
 	resultTimeout = 60 * time.Second
 	fullRescan    = 6 * time.Hour
+	soonRescan    = time.Minute
 	maxResponse   = 4 << 20
 )
 
 type Status struct {
-	LastContact string `json:"last_contact,omitempty"`
-	LastError   string `json:"last_error,omitempty"`
-	ScannedAt   string `json:"scanned_at,omitempty"`
-	Sources     int    `json:"sources"`
-	Version     string `json:"version"`
+	LastContact string   `json:"last_contact,omitempty"`
+	LastError   string   `json:"last_error,omitempty"`
+	ScannedAt   string   `json:"scanned_at,omitempty"`
+	Sources     int      `json:"sources"`
+	Unreadable  []string `json:"unreadable,omitempty"`
+	Version     string   `json:"version"`
 }
 
 var statusMu sync.Mutex
@@ -345,6 +347,8 @@ type scanner struct {
 	key      string
 	rescanAt int64
 	at       time.Time
+	wait     time.Duration
+	noted    Entry
 	reported string
 }
 
@@ -353,26 +357,48 @@ func folderKey(paths []string) string { return strings.Join(paths, "\n") }
 func (s *scanner) ensure(c *Config, force bool) {
 	paths := c.confirmedPaths()
 	key := folderKey(paths)
-	if !force && key == s.key && c.RescanAt == s.rescanAt && time.Since(s.at) < fullRescan {
+	asked := force || key != s.key || c.RescanAt != s.rescanAt
+	if !asked && time.Since(s.at) < s.wait {
 		return
 	}
 	setRoots(paths)
 	s.key, s.rescanAt, s.at = key, c.RescanAt, time.Now()
-	if len(paths) == 0 {
-		Scan(nil)
-		writeStatus(func(st *Status) {
-			st.ScannedAt = ""
-			st.Sources = 0
-		})
+	found := Scan(paths)
+	missed := getUnreadable()
+	s.wait = nextScan(s.wait, len(missed) > 0)
+	writeStatus(func(st *Status) {
+		st.ScannedAt = ""
+		if len(paths) > 0 {
+			st.ScannedAt = time.Now().Format(time.RFC3339)
+		}
+		st.Sources, st.Unreadable = len(found), listed(missed)
+	})
+	if len(paths) > 0 {
+		s.note(asked, len(found), len(paths), missed)
+	}
+}
+
+func nextScan(last time.Duration, missed bool) time.Duration {
+	switch {
+	case !missed || last > fullRescan/2 && last < fullRescan:
+		return fullRescan
+	case last == 0 || last == fullRescan:
+		return soonRescan
+	}
+	return 2 * last
+}
+
+func (s *scanner) note(asked bool, sources, folders int, missed []string) {
+	e := Entry{Kind: "einlesen", Text: plural(sources, "Datenbank", "Datenbanken") + " in " + plural(folders, "Ordner", "Ordnern")}
+	if len(missed) > 0 {
+		e.Error = "Nicht lesbar: " + strings.Join(listed(missed), ", ")
+	}
+	if !asked && e.Error != "" && e == s.noted {
 		return
 	}
-	t := time.Now()
-	found := Scan(paths)
-	writeStatus(func(st *Status) {
-		st.ScannedAt = time.Now().Format(time.RFC3339)
-		st.Sources = len(found)
-	})
-	record(Entry{Kind: "einlesen", Text: plural(len(found), "Datenbank", "Datenbanken") + " in " + plural(len(paths), "Ordner", "Ordnern"), Ms: int64(time.Since(t) / time.Millisecond)})
+	s.noted = e
+	e.Ms = int64(time.Since(s.at) / time.Millisecond)
+	record(e)
 }
 
 func pollBody(c *Config, s *scanner) map[string]interface{} {

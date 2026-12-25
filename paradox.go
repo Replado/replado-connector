@@ -1,22 +1,58 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
-	"io"
 	"math"
-	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
-	"time"
+)
+
+const (
+	pxAlpha     = 0x01
+	pxDate      = 0x02
+	pxShort     = 0x03
+	pxLong      = 0x04
+	pxCurrency  = 0x05
+	pxNumber    = 0x06
+	pxLogical   = 0x09
+	pxMemo      = 0x0C
+	pxFmtMemo   = 0x0E
+	pxTime      = 0x14
+	pxTimestamp = 0x15
+	pxAutoInc   = 0x16
+	pxBCD       = 0x17
+
+	pxBCDSize     = 17
+	pxBlobPointer = 10
+	pxBlockHeader = 6
+	pxExactDigits = 15
 )
 
 func le16(b []byte, o int) int { return int(binary.LittleEndian.Uint16(b[o:])) }
-func le32(b []byte, o int) int { return int(binary.LittleEndian.Uint32(b[o:])) }
 
 type pxHeader struct {
-	recSize, hdrSize, blockSize, numRecords, numFields, firstBlock int
-	fileType, version                                              byte
-	encrypted                                                      bool
+	recSize, hdrSize, blockSize, numFields, firstBlock int
+	numRecords                                         int64
+	fileType, version                                  byte
+	encrypted                                          bool
+}
+
+func (h *pxHeader) extended() bool { return h.version >= 5 }
+
+func (h *pxHeader) fieldsAt() int {
+	if h.extended() {
+		return 0x78
+	}
+	return 0x58
+}
+
+func (h *pxHeader) namesAt() int {
+	tableName := 79
+	if h.version >= 0x0C {
+		tableName = 261
+	}
+	return h.fieldsAt() + 2*h.numFields + 4 + 4*h.numFields + tableName
 }
 
 func parsePxHeader(b []byte) (*pxHeader, bool) {
@@ -24,30 +60,28 @@ func parsePxHeader(b []byte) (*pxHeader, bool) {
 		return nil, false
 	}
 	h := &pxHeader{
-		recSize: le16(b, 0), hdrSize: le16(b, 2), fileType: b[4],
-		numRecords: le32(b, 6), firstBlock: le16(b, 0x0E),
+		recSize: le16(b, 0), hdrSize: le16(b, 2), fileType: b[4], blockSize: int(b[5]) * 1024,
+		numRecords: int64(binary.LittleEndian.Uint32(b[6:])), firstBlock: le16(b, 0x0E),
 		numFields: le16(b, 0x21), version: b[0x39],
 	}
-	max := int(b[5])
-	h.blockSize = max * 1024
-	switch max {
-	case 1, 2, 4, 8, 16, 32:
+	switch b[5] {
+	case 1, 2, 3, 4, 8, 16, 32:
 	default:
 		return nil, false
 	}
 	if h.fileType != 0 && h.fileType != 2 {
 		return nil, false
 	}
-	if h.recSize == 0 || h.numFields == 0 || h.numFields > 255 || h.hdrSize < 0x58 || h.hdrSize%0x800 != 0 {
+	if h.version < 3 || h.version > 0x0C {
 		return nil, false
 	}
-	if h.version < 3 || h.version > 0x0C {
+	if h.recSize == 0 || h.numFields == 0 || h.numFields > 255 || h.hdrSize < h.namesAt() || h.extended() && h.hdrSize%0x800 != 0 {
 		return nil, false
 	}
 	enc := binary.LittleEndian.Uint32(b[0x25:])
 	if enc == 0xFF00FF00 {
 		enc = 0
-		if h.version >= 4 {
+		if h.extended() {
 			enc = binary.LittleEndian.Uint32(b[0x5C:])
 		}
 	}
@@ -55,127 +89,159 @@ func parsePxHeader(b []byte) (*pxHeader, bool) {
 	return h, true
 }
 
-func sniffParadox(path string) (*pxHeader, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	b := make([]byte, 0x80)
-	if _, err := io.ReadFull(f, b); err != nil {
-		return nil, false
-	}
-	return parsePxHeader(b)
+type pxLayout struct {
+	start     int64
+	recSize   int
+	blockSize int
+	first     int
+	records   int64
 }
 
-func readParadox(path string) (*Table, error) {
-	b, err := readFileShared(path)
+func openParadox(d *tableData) (*Table, error) {
+	b, err := d.at(0, 0x78)
 	if err != nil {
 		return nil, err
 	}
 	h, ok := parsePxHeader(b)
 	if !ok {
-		return nil, errf("keine Paradox-Tabelle: %s", path)
+		return nil, problemLayout
 	}
 	if h.encrypted {
-		return nil, errf("Tabelle ist passwortgeschützt: %s", filepath.Base(path))
+		return nil, problemCrypted
+	}
+	if b, err = d.at(0, h.hdrSize); err != nil {
+		return nil, err
+	}
+	cols, names, err := pxColumns(h, b)
+	if err != nil {
+		return nil, err
 	}
 	cp := 0
-	off := 0x58
-	if h.version >= 4 {
-		off = 0x78
+	if h.extended() {
 		cp = le16(b, 0x6A)
 	}
-	nf := h.numFields
-	if off+2*nf > len(b) {
-		return nil, errf("Kopf beschädigt")
-	}
-	types := make([]byte, nf)
-	sizes := make([]int, nf)
-	for i := 0; i < nf; i++ {
-		types[i] = b[off+2*i]
-		sizes[i] = int(b[off+2*i+1])
-	}
-	p := off + 2*nf + 4 + 4*nf
-	if h.version >= 0x0C {
-		p += 261
-	} else {
-		p += 79
-	}
-	names := make([]string, nf)
-	for i := 0; i < nf; i++ {
-		e := p
-		for e < len(b) && b[e] != 0 {
-			e++
-		}
-		if e >= len(b) {
-			return nil, errf("Feldnamen beschädigt")
-		}
-		names[i] = string(b[p:e])
-		p = e + 1
-	}
 	if _, ok := codepages[cp]; !ok {
-		cp = guessCP(b[h.hdrSize:])
-	}
-	t := &Table{Name: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Format: "paradox", Codepage: cp}
-	for i := range names {
-		t.Fields = append(t.Fields, Field{Name: decodeCP([]byte(names[i]), cp), Type: pxTypeName(types[i])})
-	}
-
-	seen := map[int]bool{}
-	blk := h.firstBlock
-	for blk != 0 && !seen[blk] {
-		seen[blk] = true
-		bo := h.hdrSize + (blk-1)*h.blockSize
-		if bo+6 > len(b) {
-			break
+		if cp, err = d.guessCodepage(int64(h.hdrSize)); err != nil {
+			return nil, err
 		}
-		next := le16(b, bo)
-		add := int(int16(binary.LittleEndian.Uint16(b[bo+4:])))
-		if add >= 0 {
-			n := add/h.recSize + 1
-			for r := 0; r < n; r++ {
-				ro := bo + 6 + r*h.recSize
-				if ro+h.recSize > len(b) {
-					break
-				}
-				row := make([]interface{}, nf)
-				fo := ro
-				for i := 0; i < nf; i++ {
-					row[i] = pxValue(types[i], b[fo:fo+sizes[i]], cp)
-					fo += sizes[i]
-				}
-				t.Rows = append(t.Rows, row)
-			}
-		}
-		blk = next
+	}
+	t := &Table{Format: "paradox", Codepage: cp, columns: cols, data: d, layout: &pxLayout{start: int64(h.hdrSize), recSize: h.recSize, blockSize: h.blockSize, first: h.firstBlock, records: h.numRecords}}
+	for i, c := range cols {
+		t.Fields = append(t.Fields, Field{Name: decodeCP([]byte(names[i]), cp), Type: pxTypeName(c.kind)})
 	}
 	return t, nil
 }
 
+func pxColumns(h *pxHeader, b []byte) ([]column, []string, error) {
+	info, p := h.fieldsAt(), h.namesAt()
+	cols := make([]column, h.numFields)
+	names := make([]string, h.numFields)
+	offset := 0
+	for i := range cols {
+		c := column{kind: b[info+2*i], size: int(b[info+2*i+1]), offset: offset}
+		if c.kind == pxBCD {
+			c.places, c.size = c.size, pxBCDSize
+		}
+		c.text = pxTextSize(c.kind, c.size)
+		cols[i] = c
+		offset += c.size
+		end := bytes.IndexByte(b[p:], 0)
+		if end < 0 {
+			return nil, nil, problemDamaged
+		}
+		names[i] = string(b[p : p+end])
+		p += end + 1
+	}
+	if offset != h.recSize {
+		return nil, nil, problemLayout
+	}
+	return cols, names, nil
+}
+
+func pxTextSize(kind byte, size int) int {
+	switch kind {
+	case pxAlpha:
+		return size
+	case pxMemo, pxFmtMemo:
+		if size > pxBlobPointer {
+			return size - pxBlobPointer
+		}
+	}
+	return 0
+}
+
+func (l *pxLayout) walk(d *tableData, visit func(rec []byte) bool) error {
+	rows := int64(0)
+	seen := make([]bool, (d.size-l.start)/int64(l.blockSize)+2)
+	for block := l.first; block > 0 && block < len(seen) && !seen[block]; {
+		seen[block] = true
+		b, err := l.block(d, block)
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			break
+		}
+		for r := 0; r < l.rowsIn(b); r++ {
+			rows++
+			if !visit(b[pxBlockHeader+r*l.recSize:][:l.recSize]) {
+				return nil
+			}
+		}
+		block = le16(b, 0)
+	}
+	if rows < l.records {
+		return problemIncomplete(rows, l.records)
+	}
+	return nil
+}
+
+func (l *pxLayout) block(d *tableData, number int) ([]byte, error) {
+	off := l.start + int64(number-1)*int64(l.blockSize)
+	n := int64(l.blockSize)
+	if off+n > d.size {
+		n = d.size - off
+	}
+	if n < pxBlockHeader {
+		return nil, nil
+	}
+	return d.at(off, int(n))
+}
+
+func (l *pxLayout) rowsIn(b []byte) int {
+	more := int(int16(le16(b, 4)))
+	if more < 0 || more/l.recSize >= (l.blockSize-pxBlockHeader)/l.recSize {
+		return 0
+	}
+	rows := more/l.recSize + 1
+	if present := (len(b) - pxBlockHeader) / l.recSize; rows > present {
+		return present
+	}
+	return rows
+}
+
 func pxTypeName(t byte) string {
 	switch t {
-	case 0x01:
+	case pxAlpha:
 		return "text"
-	case 0x02:
+	case pxDate:
 		return "date"
-	case 0x03, 0x04, 0x16:
+	case pxShort, pxLong, pxAutoInc:
 		return "integer"
-	case 0x05:
+	case pxCurrency:
 		return "currency"
-	case 0x06, 0x17:
+	case pxNumber, pxBCD:
 		return "number"
-	case 0x09:
+	case pxLogical:
 		return "bool"
-	case 0x0C, 0x0E:
+	case pxMemo, pxFmtMemo:
 		return "memo"
-	case 0x14:
+	case pxTime:
 		return "time"
-	case 0x15:
+	case pxTimestamp:
 		return "timestamp"
-	default:
-		return "binary"
 	}
+	return "binary"
 }
 
 func allZero(d []byte) bool {
@@ -187,63 +253,101 @@ func allZero(d []byte) bool {
 	return true
 }
 
-var day0 = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
-
-func pxDouble(d []byte) float64 {
-	x := make([]byte, 8)
-	copy(x, d)
-	if x[0]&0x80 != 0 {
-		x[0] &= 0x7f
-	} else {
-		for i := range x {
-			x[i] ^= 0xff
-		}
+func pxFloat(d []byte) float64 {
+	bits := binary.BigEndian.Uint64(d)
+	if bits>>63 == 1 {
+		return math.Float64frombits(bits &^ (1 << 63))
 	}
-	return math.Float64frombits(binary.BigEndian.Uint64(x))
+	return math.Float64frombits(^bits)
 }
 
-func pxValue(t byte, d []byte, cp int) interface{} {
-	if t == 0x01 {
-		e := 0
-		for e < len(d) && d[e] != 0 {
-			e++
-		}
-		return strings.TrimSpace(decodeCP(d[:e], cp))
+func pxInt(d []byte) int64 {
+	return int64(int32(binary.BigEndian.Uint32(d) ^ 1<<31))
+}
+
+func pxValueSize(kind byte) int {
+	switch kind {
+	case pxShort:
+		return 2
+	case pxDate, pxLong, pxTime, pxAutoInc:
+		return 4
+	case pxCurrency, pxNumber, pxTimestamp:
+		return 8
+	case pxLogical:
+		return 1
+	case pxBCD:
+		return pxBCDSize
 	}
-	if allZero(d) {
+	return 0
+}
+
+func (l *pxLayout) value(c column, d []byte) interface{} {
+	if len(d) != pxValueSize(c.kind) || allZero(d) {
 		return nil
 	}
-	switch t {
-	case 0x02, 0x04, 0x16, 0x14:
-		v := int64(int32(binary.BigEndian.Uint32(d) ^ 0x80000000))
-		switch t {
-		case 0x02:
-			return day0.AddDate(0, 0, int(v)-1).Format("2006-01-02")
-		case 0x14:
-			return (time.Duration(v) * time.Millisecond).String()
-		}
-		return v
-	case 0x03:
-		return int64(int16(binary.BigEndian.Uint16(d) ^ 0x8000))
-	case 0x05, 0x06:
-		return round4(pxDouble(d))
-	case 0x15:
-		ms := pxDouble(d)
-		return day0.Add(time.Duration(ms)*time.Millisecond - 24*time.Hour).Format("2006-01-02 15:04:05")
-	case 0x09:
+	switch c.kind {
+	case pxDate:
+		return dayText(pxInt(d))
+	case pxTime:
+		return timeText(pxInt(d))
+	case pxLong, pxAutoInc:
+		return pxInt(d)
+	case pxShort:
+		return int64(int16(binary.BigEndian.Uint16(d) ^ 1<<15))
+	case pxCurrency, pxNumber:
+		return number(pxFloat(d))
+	case pxTimestamp:
+		return pxMoment(pxFloat(d))
+	case pxLogical:
 		return d[0]&0x7f != 0
-	case 0x0C, 0x0E:
-		if len(d) <= 10 {
-			return nil
-		}
-		in := d[:len(d)-10]
-		e := 0
-		for e < len(in) && in[e] != 0 {
-			e++
-		}
-		return strings.TrimSpace(decodeCP(in[:e], cp))
+	case pxBCD:
+		return pxDecimal(d, c.places)
 	}
 	return nil
 }
 
-func round4(f float64) float64 { return math.Round(f*10000) / 10000 }
+func pxMoment(millis float64) interface{} {
+	millis = math.Round(millis)
+	if !(millis >= dayMillis && millis < (lastDay+1)*dayMillis) {
+		return nil
+	}
+	n := int64(millis)
+	return momentText(n/dayMillis, n%dayMillis)
+}
+
+func pxDecimal(d []byte, places int) interface{} {
+	negative := d[0]&0x80 == 0
+	digits := make([]byte, 2*(pxBCDSize-1))
+	if places != int(d[0]&0x3f) || places > len(digits) {
+		return nil
+	}
+	for i := range digits {
+		digit := d[1+i/2]
+		if i%2 == 0 {
+			digit >>= 4
+		}
+		digit &= 0x0f
+		if negative {
+			digit ^= 0x0f
+		}
+		if digit > 9 {
+			return nil
+		}
+		digits[i] = '0' + digit
+	}
+	point := len(digits) - places
+	whole := strings.TrimLeft(string(digits[:point]), "0")
+	part := strings.TrimRight(string(digits[point:]), "0")
+	text := nonEmpty(whole, "0")
+	if part != "" {
+		text += "." + part
+	}
+	if negative {
+		text = "-" + text
+	}
+	if len(whole)+len(part) > pxExactDigits {
+		return text
+	}
+	v, _ := strconv.ParseFloat(text, 64)
+	return v
+}

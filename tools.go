@@ -1,13 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
+
+const (
+	lockPatience = 3 * time.Second
+	callLimit    = 25 * time.Second
+	maxListed    = 5
+)
+
+var momentTypes = map[string]bool{"date": true, "time": true, "timestamp": true}
 
 type ToolDef struct {
 	Name        string          `json:"name"`
@@ -20,29 +31,33 @@ var toolDefs = []ToolDef{
 		json.RawMessage(`{"type":"object","properties":{"rescan":{"type":"boolean","description":"Festplatte neu durchsuchen"}}}`)},
 	{"describe_table", "Zeigt Spalten (Name, Typ) und einige Beispielzeilen einer Tabelle. Nutzen, um die Bedeutung einer unbekannten Tabelle zu verstehen.",
 		json.RawMessage(`{"type":"object","required":["source","table"],"properties":{"source":{"type":"string"},"table":{"type":"string"},"sample":{"type":"integer","description":"Anzahl Beispielzeilen, Standard 5"}}}`)},
-	{"query", "Liest Zeilen aus einer Tabelle mit Filtern, Sortierung und Limit. Operatoren: eq, ne, contains, gt, gte, lt, lte. Datumswerte als JJJJ-MM-TT.",
+	{"query", "Liest Zeilen aus einer Tabelle mit Filtern, Sortierung und Limit. Operatoren: eq, ne, contains, gt, gte, lt, lte. Datumswerte als JJJJ-MM-TT. Steht errors im Ergebnis, war die Tabelle nicht ganz lesbar.",
 		json.RawMessage(`{"type":"object","required":["source","table"],"properties":{"source":{"type":"string"},"table":{"type":"string"},"where":{"type":"array","items":{"type":"object","required":["field","op","value"],"properties":{"field":{"type":"string"},"op":{"type":"string","enum":["eq","ne","contains","gt","gte","lt","lte"]},"value":{}}}},"order_by":{"type":"string"},"desc":{"type":"boolean"},"fields":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","description":"max. 200, Standard 50"}}}`)},
-	{"search", "Volltextsuche über alle Textspalten einer Quelle oder einer Tabelle. Jedes Wort des Suchtexts muss irgendwo in der Zeile vorkommen, auch verteilt auf mehrere Spalten; Groß/Klein, Umlaute (ö = oe, ß = ss), Bindestriche und Leerzeichen spielen keine Rolle. Gut, um z.B. einen Kunden anhand von Firma, Name, Ort oder E-Mail zu finden.",
+	{"search", "Volltextsuche über alle Textspalten einer Quelle oder einer Tabelle. Jedes Wort des Suchtexts muss irgendwo in der Zeile vorkommen, auch verteilt auf mehrere Spalten; Groß/Klein, Umlaute (ö = oe, ß = ss), Bindestriche und Leerzeichen spielen keine Rolle. Gut, um z.B. einen Kunden anhand von Firma, Name, Ort oder E-Mail zu finden. errors im Ergebnis nennt Tabellen, die nicht oder nicht ganz lesbar waren.",
 		json.RawMessage(`{"type":"object","required":["source","text"],"properties":{"source":{"type":"string"},"text":{"type":"string"},"table":{"type":"string"},"limit":{"type":"integer","description":"max. Treffer, Standard 20"}}}`)},
 }
 
+type condition struct {
+	Field string      `json:"field"`
+	Op    string      `json:"op"`
+	Value interface{} `json:"value"`
+}
+
+type toolArgs struct {
+	Rescan  bool        `json:"rescan"`
+	Source  string      `json:"source"`
+	Table   string      `json:"table"`
+	Sample  int         `json:"sample"`
+	Text    string      `json:"text"`
+	OrderBy string      `json:"order_by"`
+	Desc    bool        `json:"desc"`
+	Fields  []string    `json:"fields"`
+	Limit   int         `json:"limit"`
+	Where   []condition `json:"where"`
+}
+
 func callTool(name string, raw json.RawMessage) (interface{}, error) {
-	var a struct {
-		Rescan  bool     `json:"rescan"`
-		Source  string   `json:"source"`
-		Table   string   `json:"table"`
-		Sample  int      `json:"sample"`
-		Text    string   `json:"text"`
-		OrderBy string   `json:"order_by"`
-		Desc    bool     `json:"desc"`
-		Fields  []string `json:"fields"`
-		Limit   int      `json:"limit"`
-		Where   []struct {
-			Field string      `json:"field"`
-			Op    string      `json:"op"`
-			Value interface{} `json:"value"`
-		} `json:"where"`
-	}
+	var a toolArgs
 	if len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return nil, errf("ungültige Argumente: %v", err)
@@ -54,118 +69,215 @@ func callTool(name string, raw json.RawMessage) (interface{}, error) {
 			Scan(scanRoots())
 		}
 		return map[string]interface{}{"sources": getSources()}, nil
-
 	case "describe_table":
-		t, err := openTable(a.Source, a.Table)
-		if err != nil {
-			return nil, err
-		}
-		n := a.Sample
-		if n <= 0 {
-			n = 5
-		}
-		if n > 50 {
-			n = 50
-		}
-		var sample []map[string]interface{}
-		for i := len(t.Rows) - 1; i >= 0 && len(sample) < n; i-- {
-			sample = append(sample, t.RowMap(t.Rows[i], nil))
-		}
-		return map[string]interface{}{"table": t.Name, "format": t.Format, "rows": len(t.Rows), "fields": t.Fields, "sample": sample}, nil
-
+		return readTable(a, describeTable)
 	case "query":
-		t, err := openTable(a.Source, a.Table)
-		if err != nil {
-			return nil, err
-		}
-		type cond struct {
-			idx int
-			op  string
-			val interface{}
-		}
-		var cs []cond
-		for _, w := range a.Where {
-			i := t.FieldIndex(w.Field)
-			if i < 0 {
-				return nil, errf("Spalte %q gibt es in %s nicht", w.Field, t.Name)
-			}
-			cs = append(cs, cond{i, strings.ToLower(w.Op), w.Value})
-		}
-		var hits [][]interface{}
-		for _, r := range t.Rows {
-			ok := true
-			for _, c := range cs {
-				if !match(r[c.idx], c.op, c.val) {
-					ok = false
-					break
-				}
-			}
-			if ok {
-				hits = append(hits, r)
-			}
-		}
-		if a.OrderBy != "" {
-			i := t.FieldIndex(a.OrderBy)
-			if i < 0 {
-				return nil, errf("Spalte %q gibt es in %s nicht", a.OrderBy, t.Name)
-			}
-			sort.SliceStable(hits, func(x, y int) bool {
-				c := compare(hits[x][i], hits[y][i])
-				if a.Desc {
-					return c > 0
-				}
-				return c < 0
-			})
-		}
-		var only []int
-		for _, f := range a.Fields {
-			i := t.FieldIndex(f)
-			if i < 0 {
-				return nil, errf("Spalte %q gibt es in %s nicht", f, t.Name)
-			}
-			only = append(only, i)
-		}
-		lim := clampLimit(a.Limit, 50, 200)
-		var rows []map[string]interface{}
-		for i := 0; i < len(hits) && i < lim; i++ {
-			rows = append(rows, t.RowMap(hits[i], only))
-		}
-		return map[string]interface{}{"table": t.Name, "matches": len(hits), "returned": len(rows), "rows": rows}, nil
-
+		return readTable(a, queryTable)
 	case "search":
-		s := findSource(a.Source)
-		if s == nil {
-			return nil, errf("Quelle %q unbekannt, erst list_sources aufrufen", a.Source)
-		}
-		words := searchWords(a.Text)
-		if len(words) == 0 {
-			return nil, errf("Suchtext fehlt")
-		}
-		lim := clampLimit(a.Limit, 20, 100)
-		var out []map[string]interface{}
-		for _, ti := range s.Tables {
-			if a.Table != "" && !strings.EqualFold(a.Table, ti.Name) {
-				continue
-			}
-			if ti.Locked || len(out) >= lim {
-				continue
-			}
-			t, err := LoadTable(ti.file)
-			if err != nil {
-				continue
-			}
-			for _, r := range t.Rows {
-				if rowMatches(r, words) {
-					out = append(out, map[string]interface{}{"table": t.Name, "row": t.RowMap(r, nil)})
-				}
-				if len(out) >= lim {
-					break
-				}
-			}
-		}
-		return map[string]interface{}{"hits": out}, nil
+		return searchSource(a)
 	}
 	return nil, errf("unbekanntes Werkzeug %q", name)
+}
+
+func readTable(a toolArgs, read func(t *Table, a toolArgs) (map[string]interface{}, int64, error)) (interface{}, error) {
+	path, err := tablePath(a.Source, a.Table)
+	if err != nil {
+		return nil, err
+	}
+	var res map[string]interface{}
+	err = withTable(path, newTimeLimit(), func(t *Table) error {
+		found, rows, err := read(t, a)
+		res = found
+		if p, ok := err.(tableProblem); ok && rows > 0 {
+			res["errors"] = map[string]string{t.Name: p.Error()}
+			return nil
+		}
+		return err
+	})
+	if p, ok := err.(tableProblem); ok {
+		return nil, errf("Tabelle %s: %s", tableName(path), p)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func describeTable(t *Table, a toolArgs) (map[string]interface{}, int64, error) {
+	last := make([][]byte, clampLimit(a.Sample, 5, 50))
+	rows := int64(0)
+	err := t.Each(func(rec []byte) bool {
+		i := rows % int64(len(last))
+		last[i] = append(last[i][:0], rec...)
+		rows++
+		return true
+	})
+	sample := []map[string]interface{}{}
+	for i := rows - 1; i >= 0 && len(sample) < len(last); i-- {
+		sample = append(sample, t.RowMap(last[i%int64(len(last))], nil))
+	}
+	return map[string]interface{}{"table": t.Name, "format": t.Format, "rows": rows, "fields": t.Fields, "sample": sample}, rows, err
+}
+
+func queryTable(t *Table, a toolArgs) (map[string]interface{}, int64, error) {
+	var filters, sorting []string
+	for _, w := range a.Where {
+		filters = append(filters, w.Field)
+	}
+	if a.OrderBy != "" {
+		sorting = []string{a.OrderBy}
+	}
+	filterAt, err := t.fieldsNamed(filters)
+	if err != nil {
+		return nil, 0, err
+	}
+	sortAt, err := t.fieldsNamed(sorting)
+	if err != nil {
+		return nil, 0, err
+	}
+	only, err := t.fieldsNamed(a.Fields)
+	if err != nil {
+		return nil, 0, err
+	}
+	best := &selection{limit: clampLimit(a.Limit, 50, 200), sorted: len(sortAt) > 0, desc: a.Desc}
+	matches := int64(0)
+	err = t.Each(func(rec []byte) bool {
+		for i, w := range a.Where {
+			if !match(t.Value(rec, filterAt[i]), strings.ToLower(w.Op), w.Value) {
+				return true
+			}
+		}
+		matches++
+		var key interface{}
+		if best.sorted {
+			key = t.Value(rec, sortAt[0])
+		}
+		best.add(key, rec)
+		return true
+	})
+	rows := []map[string]interface{}{}
+	for _, r := range best.rows {
+		rows = append(rows, t.RowMap(r.rec, only))
+	}
+	return map[string]interface{}{"table": t.Name, "matches": matches, "returned": len(rows), "rows": rows}, matches, err
+}
+
+type selectedRow struct {
+	key interface{}
+	rec []byte
+}
+
+type selection struct {
+	limit  int
+	sorted bool
+	desc   bool
+	rows   []selectedRow
+}
+
+func (s *selection) add(key interface{}, rec []byte) {
+	at := len(s.rows)
+	if s.sorted {
+		at = sort.Search(len(s.rows), func(i int) bool {
+			if s.desc {
+				return order(key, s.rows[i].key) > 0
+			}
+			return order(key, s.rows[i].key) < 0
+		})
+	}
+	if at >= s.limit {
+		return
+	}
+	row := selectedRow{key: key}
+	if len(s.rows) == s.limit {
+		row.rec = s.rows[s.limit-1].rec[:0]
+	} else {
+		s.rows = append(s.rows, selectedRow{})
+	}
+	row.rec = append(row.rec, rec...)
+	copy(s.rows[at+1:], s.rows[at:])
+	s.rows[at] = row
+}
+
+func searchSource(a toolArgs) (interface{}, error) {
+	s := findSource(a.Source)
+	if s == nil {
+		return nil, unknownSource(a.Source)
+	}
+	words := searchWords(a.Text)
+	if len(words) == 0 {
+		return nil, errf("Suchtext fehlt")
+	}
+	tables, err := s.searchable(a.Table)
+	if err != nil {
+		return nil, err
+	}
+	limit := clampLimit(a.Limit, 20, 100)
+	limits := newTimeLimit()
+	hits := []map[string]interface{}{}
+	problems := map[string]string{}
+	for _, ti := range tables {
+		if len(hits) >= limit {
+			break
+		}
+		err := withTable(ti.file, limits, func(t *Table) error {
+			m := newMatcher(t, words)
+			return t.Each(func(rec []byte) bool {
+				if m.matches(rec) {
+					hits = append(hits, map[string]interface{}{"table": t.Name, "row": t.RowMap(rec, nil)})
+				}
+				return len(hits) < limit
+			})
+		})
+		if err == problemFolder && len(hits) == 0 {
+			return nil, errf("Der Ordner %s ist gerade nicht erreichbar", s.Path)
+		}
+		if err != nil {
+			problems[ti.Name] = err.Error()
+		}
+		if err == problemFolder {
+			break
+		}
+	}
+	res := map[string]interface{}{"hits": hits}
+	if len(problems) > 0 {
+		if len(hits) == 0 {
+			return nil, errf("Nichts gefunden, aber nicht alles war lesbar. %s", problemList(problems))
+		}
+		res["errors"] = problems
+	}
+	return res, nil
+}
+
+func (s *Source) searchable(table string) ([]TableInfo, error) {
+	var out []TableInfo
+	for _, ti := range s.Tables {
+		if strings.EqualFold(table, ti.Name) || table == "" && !ti.Locked {
+			out = append(out, ti)
+		}
+	}
+	if len(out) == 0 && table != "" {
+		return nil, unknownTable(table, s)
+	}
+	if len(out) == 0 {
+		return nil, errf("In dieser Quelle sind alle Tabellen %s", problemCrypted)
+	}
+	return out, nil
+}
+
+func problemList(problems map[string]string) string {
+	parts := make([]string, 0, len(problems))
+	for name, problem := range problems {
+		parts = append(parts, "Tabelle "+name+": "+problem)
+	}
+	sort.Strings(parts)
+	return strings.Join(listed(parts), "; ")
+}
+
+func listed(items []string) []string {
+	if len(items) <= maxListed {
+		return items
+	}
+	return append(append([]string{}, items[:maxListed]...), "und "+strconv.Itoa(len(items)-maxListed)+" weitere")
 }
 
 var umlauts = strings.NewReplacer("ä", "ae", "ö", "oe", "ü", "ue", "ß", "ss")
@@ -190,36 +302,78 @@ func searchWords(text string) []string {
 	return out
 }
 
-func rowMatches(r []interface{}, words []string) bool {
-	var b strings.Builder
-	for _, v := range r {
-		if sv, ok := v.(string); ok {
-			b.WriteString(normalized(sv))
-			b.WriteByte(' ')
+type matcher struct {
+	table   *Table
+	words   [][]byte
+	columns []int
+	letters [256]string
+	text    []byte
+}
+
+func newMatcher(t *Table, words []string) *matcher {
+	m := &matcher{table: t}
+	digitsOnly := false
+	for _, w := range words {
+		m.words = append(m.words, []byte(w))
+		digitsOnly = digitsOnly || strings.Trim(w, "0123456789") == ""
+	}
+	for i, c := range t.columns {
+		if c.text > 0 || digitsOnly && momentTypes[t.Fields[i].Type] {
+			m.columns = append(m.columns, i)
 		}
 	}
-	text := b.String()
-	for _, w := range words {
-		if !strings.Contains(text, w) {
+	for b := range m.letters {
+		m.letters[b] = normalized(decodeCP([]byte{byte(b)}, t.Codepage))
+	}
+	return m
+}
+
+func (m *matcher) matches(rec []byte) bool {
+	text := m.text[:0]
+	for _, i := range m.columns {
+		c := m.table.columns[i]
+		if c.text == 0 {
+			text = append(text, normalized(toStr(m.table.Value(rec, i)))...)
+		}
+		for _, b := range rec[c.offset : c.offset+c.text] {
+			if b == 0 {
+				break
+			}
+			if letter := m.letters[b]; len(letter) == 1 {
+				text = append(text, letter[0])
+			} else {
+				text = append(text, letter...)
+			}
+		}
+		text = append(text, ' ')
+	}
+	m.text = text
+	for _, w := range m.words {
+		if !bytes.Contains(text, w) {
 			return false
 		}
 	}
 	return true
 }
 
-func openTable(src, table string) (*Table, error) {
-	if getSources() == nil {
-		Scan(scanRoots())
-	}
-	s := findSource(src)
+func unknownSource(id string) error {
+	return errf("Quelle %q unbekannt, erst list_sources aufrufen", id)
+}
+
+func unknownTable(name string, s *Source) error {
+	return errf("Tabelle %q gibt es in Quelle %s nicht", name, s.ID)
+}
+
+func tablePath(source, table string) (string, error) {
+	s := findSource(source)
 	if s == nil {
-		return nil, errf("Quelle %q unbekannt, erst list_sources aufrufen", src)
+		return "", unknownSource(source)
 	}
-	f := s.tableFile(table)
-	if f == "" {
-		return nil, errf("Tabelle %q gibt es in Quelle %s nicht", table, s.ID)
+	path := s.tableFile(table)
+	if path == "" {
+		return "", unknownTable(table, s)
 	}
-	return LoadTable(f)
+	return path, nil
 }
 
 func clampLimit(v, def, max int) int {
@@ -244,10 +398,14 @@ func toFloat(v interface{}) (float64, bool) {
 		f, err := x.Float64()
 		return f, err == nil
 	case string:
-		f, err := strconv.ParseFloat(strings.Replace(strings.TrimSpace(x), ",", ".", -1), 64)
-		return f, err == nil
+		return parseNumber(strings.Replace(strings.TrimSpace(x), ",", ".", -1))
 	}
 	return 0, false
+}
+
+func parseNumber(s string) (float64, bool) {
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 func toStr(v interface{}) string {
@@ -289,6 +447,30 @@ func compare(a, b interface{}) int {
 	return strings.Compare(strings.ToLower(toStr(a)), strings.ToLower(toStr(b)))
 }
 
+func rank(v interface{}) int {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case bool:
+		return 2
+	case string:
+		if x == "" {
+			return 0
+		}
+		if !isNum(x) {
+			return 2
+		}
+	}
+	return 1
+}
+
+func order(a, b interface{}) int {
+	if d := rank(a) - rank(b); d != 0 {
+		return d
+	}
+	return compare(a, b)
+}
+
 func match(v interface{}, op string, want interface{}) bool {
 	switch op {
 	case "contains":
@@ -322,8 +504,8 @@ func isNum(s string) bool {
 	if s == "" || strings.Count(s, "-") > 1 {
 		return false
 	}
-	_, err := strconv.ParseFloat(s, 64)
-	return err == nil
+	_, ok := parseNumber(s)
+	return ok
 }
 
 func errf(f string, a ...interface{}) error { return fmt.Errorf(f, a...) }

@@ -17,8 +17,6 @@ import (
 
 const launchLabel = "com.replado.connector"
 
-var lockFile *os.File
-
 func exeName() string { return "replado-connector" }
 
 func homeDir() string { return os.Getenv("HOME") }
@@ -58,19 +56,28 @@ func browseRoots() []string {
 
 func initConsole() {}
 
-func singleInstance() bool {
-	os.MkdirAll(appDir(), 0700)
-	f, err := os.OpenFile(filepath.Join(appDir(), "connector.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return true
+func lockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+func unlockFile(f *os.File) { syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
+
+func fileLocked(err error) bool {
+	errno, ok := cause(err).(syscall.Errno)
+	return ok && (errno == syscall.EAGAIN || errno == syscall.EBUSY)
+}
+
+func fileBusy(err error) bool { return fileLocked(err) }
+
+func renameSynced(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return false
+	if dir, err := os.Open(filepath.Dir(to)); err == nil {
+		syncFile(dir)
+		dir.Close()
 	}
-	lockFile = f
-	ioutil.WriteFile(filepath.Join(appDir(), "connector.pid"), []byte(strconv.Itoa(os.Getpid())), 0600)
-	return true
+	return nil
 }
 
 func showMessage(title, text string) { fmt.Println(title + ": " + text) }
@@ -188,7 +195,7 @@ func removeAutostart() {
 }
 
 func stopRunning() {
-	b, err := ioutil.ReadFile(filepath.Join(appDir(), "connector.pid"))
+	b, err := ioutil.ReadFile(pidPath())
 	if err != nil {
 		return
 	}
