@@ -1,0 +1,282 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+type replado struct {
+	secret  string
+	answer  func(w http.ResponseWriter) bool
+	logouts []string
+	polls   int
+	logins  int
+}
+
+func (f *replado) start() *httptest.Server { return httptest.NewServer(f) }
+
+func (f *replado) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	switch r.URL.Path {
+	case "/api/connector/v1/login":
+		f.logins++
+		f.secret = "lc_" + itoa(f.logins)
+		json.NewEncoder(w).Encode(map[string]string{"connector_id": itoa(f.logins), "secret": f.secret})
+	case "/api/connector/v1/logout":
+		f.logouts = append(f.logouts, secret)
+		w.WriteHeader(204)
+	case "/api/connector/v1/poll":
+		f.polls++
+		if f.answer != nil && f.answer(w) {
+			return
+		}
+		if secret != f.secret {
+			w.Header().Set("X-Replado-Code", "connector_abgemeldet")
+			w.WriteHeader(401)
+			w.Write([]byte(`{"detail":"Der Connector ist nicht oder nicht mehr angemeldet"}`))
+			return
+		}
+		w.Write([]byte(`{"calls":[]}`))
+	}
+}
+
+func proxyRefusal(w http.ResponseWriter) bool {
+	w.Header().Set("Content-Type", "text/html")
+	w.WriteHeader(401)
+	w.Write([]byte("<html><body>Anmeldung am Proxy erforderlich</body></html>"))
+	return true
+}
+
+func signedInService(t *testing.T, srv *httptest.Server) *service {
+	if _, err := login(srv.Client(), srv.URL, "admin@firma.de", "richtig", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateConfig(func(c *Config) error {
+		c.Folders = []Folder{{Path: "/gibt/es/nicht", Confirmed: true, Confirmation: confirmationText}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return &service{long: srv.Client(), short: srv.Client(), scanner: &scanner{}}
+}
+
+func TestForeignRefusalKeepsTheAccess(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{answer: proxyRefusal}
+	srv := fake.start()
+	defer srv.Close()
+	s := signedInService(t, srv)
+	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} {
+		if _, wait := s.step(); wait != want {
+			t.Errorf("Versuch %d: nächster in %v statt %v", i, wait, want)
+		}
+	}
+	c, err := readConfig()
+	if err != nil || c.Secret != "lc_1" || c.ConnectorID == "" || c.SignedOut || len(c.Folders) != 1 {
+		t.Fatalf("Zugang verworfen: %+v %v", c, err)
+	}
+	if st := readStatus(); !st.Rejected || !strings.Contains(st.LastError, "kein Replado") {
+		t.Fatalf("Ablehnung nicht gemeldet: %+v", st)
+	}
+	refusals := 0
+	for _, e := range readProtocol(-1) {
+		if e.Kind == "abmeldung" {
+			t.Errorf("Protokoll meldet eine Abmeldung: %+v", e)
+		}
+		if e.Text == "Anmeldung abgelehnt" {
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Errorf("%d Einträge zur Ablehnung", refusals)
+	}
+	fake.answer = nil
+	if _, wait := s.step(); wait != 0 {
+		t.Errorf("nach der Störung wartet der Connector noch %v", wait)
+	}
+	if st := readStatus(); st.Rejected || st.LastError != "" || st.LastContact == "" {
+		t.Errorf("nach der Störung: %+v", st)
+	}
+}
+
+func TestSignOutByRepladoKeepsFoldersAndSaysSo(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{}
+	srv := fake.start()
+	defer srv.Close()
+	s := signedInService(t, srv)
+	fake.secret = "entfernt"
+	s.step()
+	c, err := readConfig()
+	if err != nil || c.Secret != "" || c.ConnectorID != "" || !c.SignedOut || c.Account != "admin@firma.de" || c.Server != srv.URL || len(c.Folders) != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	u := &uiServer{client: srv.Client()}
+	if state := u.state(); state["connected"] != false || !strings.Contains(state["notice"].(string), "abgemeldet") || !strings.Contains(state["notice"].(string), "Ordner bleiben erhalten") {
+		t.Errorf("Hinweis fehlt: %v", state["notice"])
+	}
+	polls := fake.polls
+	if s.step(); fake.polls != polls {
+		t.Error("ohne Zugang wurde weiter gefragt")
+	}
+	if _, err := u.handle("login", []byte(`{"server":"`+srv.URL+`","email":"admin@firma.de","password":"richtig"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := readConfig(); c.Secret != "lc_2" || c.SignedOut || len(c.Folders) != 1 {
+		t.Errorf("neue Anmeldung: %+v", c)
+	}
+	if state := u.state(); state["notice"] != "" || state["connected"] != true {
+		t.Errorf("nach der neuen Anmeldung: %v", state["notice"])
+	}
+	if _, wait := s.step(); wait != 0 {
+		t.Errorf("neuer Zugang wird nicht benutzt, Pause %v", wait)
+	}
+}
+
+func TestNewLoginReplacesTheOldAccessOnlyWhenSaved(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{}
+	srv := fake.start()
+	defer srv.Close()
+	signedInService(t, srv)
+	unlock, err := lockPath(configPath()+".lock", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer impatient()()
+	if _, err := login(srv.Client(), srv.URL, "admin@firma.de", "richtig", ""); err == nil {
+		t.Fatal("nicht gespeicherte Anmeldung gilt als gelungen")
+	}
+	unlock()
+	if c, _ := readConfig(); c.Secret != "lc_1" || len(fake.logouts) != 1 || fake.logouts[0] != "lc_2" {
+		t.Fatalf("bisheriger Zugang %q, abgemeldet %v", c.Secret, fake.logouts)
+	}
+	if _, err := login(srv.Client(), srv.URL, "admin@firma.de", "richtig", ""); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := readConfig(); c.Secret != "lc_3" || len(c.Folders) != 1 || len(fake.logouts) != 2 || fake.logouts[1] != "lc_1" {
+		t.Fatalf("neuer Zugang %q, abgemeldet %v", c.Secret, fake.logouts)
+	}
+}
+
+func TestNewLoginDuringARequestLeavesNoFalseAlarm(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{}
+	srv := fake.start()
+	defer srv.Close()
+	s := signedInService(t, srv)
+	writeStatus(func(st *Status) { st.LastError, st.Rejected = "abgelehnt", true })
+	for _, code := range []string{"", "connector_abgemeldet"} {
+		fake.answer = func(w http.ResponseWriter) bool {
+			if _, err := login(srv.Client(), srv.URL, "admin@firma.de", "richtig", ""); err != nil {
+				t.Error(err)
+			}
+			w.Header().Set("X-Replado-Code", code)
+			w.WriteHeader(401)
+			return true
+		}
+		if _, wait := s.step(); wait != 0 {
+			t.Errorf("Kopfzeile %q: neuer Zugang erst nach %v", code, wait)
+		}
+		if st := readStatus(); st.Rejected || st.LastError != "" {
+			t.Errorf("Kopfzeile %q: %+v", code, st)
+		}
+		if c, err := readConfig(); err != nil || c.Secret != fake.secret || c.SignedOut {
+			t.Errorf("Kopfzeile %q: %+v %v", code, c, err)
+		}
+	}
+	for _, e := range readProtocol(-1) {
+		if e.Kind == "abmeldung" || e.Text == "Anmeldung abgelehnt" {
+			t.Errorf("falscher Eintrag: %+v", e)
+		}
+	}
+}
+
+func TestUnreadableSettingsDoNotReachReplado(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{}
+	srv := fake.start()
+	defer srv.Close()
+	s := signedInService(t, srv)
+	s.step()
+	polls := fake.polls
+	if err := os.Rename(configPath(), configPath()+".weg"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(configPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, wait := s.step(); wait == 0 || fake.polls != polls {
+		t.Errorf("Pause %v, %d weitere Anfragen", wait, fake.polls-polls)
+	}
+	if st := readStatus(); !strings.Contains(st.LastError, "lassen sich gerade nicht lesen") || st.Rejected {
+		t.Errorf("%+v", st)
+	}
+	if err := os.Remove(configPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(configPath()+".weg", configPath()); err != nil {
+		t.Fatal(err)
+	}
+	if _, wait := s.step(); wait != 0 || fake.polls != polls+1 {
+		t.Errorf("danach: Pause %v, %d Anfragen", wait, fake.polls-polls)
+	}
+}
+
+func TestPauseEndsWhenTheSettingsChange(t *testing.T) {
+	defer useAppDir(t)()
+	signedInConfig(t)
+	c, _ := readConfig()
+	old := pause
+	defer func() { pause = old }()
+	checks := 0
+	pause = func(time.Duration) {
+		checks++
+		if checks == 3 {
+			updateConfig(func(c *Config) error { c.Secret = "neu"; return nil })
+		}
+	}
+	start := time.Now()
+	waitForChange(c, time.Minute)
+	if checks != 3 || time.Since(start) > 10*time.Second {
+		t.Fatalf("%d Prüfungen in %v", checks, time.Since(start))
+	}
+}
+
+func TestLongProblemsStillReachReplado(t *testing.T) {
+	defer useAppDir(t)()
+	var sent struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&sent)
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	answer(srv.Client(), &Config{Server: srv.URL, Secret: "s"}, call{ID: "1", Tool: "query", Args: json.RawMessage(`{"source":"` + strings.Repeat("ü", 3000) + `","table":"x"}`)})
+	if n := len([]rune(sent.Error)); sent.ID != "1" || n == 0 || n > maxErrorText {
+		t.Fatalf("Nr. %q, Meldung mit %d Zeichen", sent.ID, n)
+	}
+}
+
+func TestPartlyReadSearchIsNotedInTheProtocol(t *testing.T) {
+	defer useAppDir(t)()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	writeFile(t, dir+"/KUNDEN.DBF", customers("Hans Meier").encode())
+	writeFile(t, dir+"/WEG.DBF", customers("Hans Meier", "x").encode())
+	source := sourceIn(t, dir)
+	os.Remove(dir + "/WEG.DBF")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer srv.Close()
+	answer(srv.Client(), &Config{Server: srv.URL, Secret: "s"}, call{ID: "1", Tool: "search", Args: json.RawMessage(`{"source":"` + source + `","text":"Meier"}`)})
+	if e := readProtocol(1)[0]; e.Rows != 1 || e.Error != "Tabelle WEG: die Datei ist nicht mehr da" {
+		t.Fatalf("%+v", e)
+	}
+}

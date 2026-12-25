@@ -28,6 +28,7 @@ const uiHTML = `<!doctype html>
 
   <div id="setup" class="card narrow" aria-labelledby="h-login" hidden>
     <h1 id="h-login">Mit Replado verbinden</h1>
+    <p id="login-notice" class="alert" role="status" hidden></p>
     <p class="muted">Melden Sie sich mit Ihrem Replado-Zugang an. Das geht nur als Administrator.</p>
     <form id="login">
       <label>Adresse Ihres Replado<input id="server" type="url" autocomplete="url" required placeholder="https://ihr-name.replado.cloud" aria-describedby="server-hint"><span id="server-hint" class="hint">So, wie Sie Replado im Browser öffnen, zum Beispiel https://ihr-name.replado.cloud oder http://192.168.1.20:8000</span></label>
@@ -35,6 +36,7 @@ const uiHTML = `<!doctype html>
       <label>Passwort<input id="password" type="password" autocomplete="current-password" required></label>
       <label id="code-label" hidden>Code aus der Authenticator-App<input id="code" inputmode="numeric" autocomplete="one-time-code"></label>
       <button type="submit" id="login-button" class="wide">Anmelden</button>
+      <button type="button" id="cancel-login" class="link wide" hidden>Abbrechen</button>
     </form>
   </div>
 
@@ -49,10 +51,12 @@ const uiHTML = `<!doctype html>
       <h2>Verbindung</h2>
       <p id="connected-text"></p>
       <p id="contact"></p>
+      <button type="button" id="relogin" hidden>Neu anmelden</button>
     </div>
     <div class="card">
       <h2>Daten</h2>
       <p id="scan-text"></p>
+      <p id="unreadable" class="alert" hidden></p>
       <p id="folder-summary" class="muted"></p>
       <button type="button" id="rescan" class="secondary">Jetzt neu einlesen</button>
     </div>
@@ -297,6 +301,8 @@ const uiJS = `(function () {
   var browsing = '';
   var view = 'overview';
   var logLimit = PAGE;
+  var relogin = false;
+  var loginOpen = false;
   try { view = window.sessionStorage.getItem('replado-view') || 'overview'; } catch (e) {}
 
   function show(node, visible) {
@@ -357,10 +363,40 @@ const uiJS = `(function () {
       var active = name === view;
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
       tab.tabIndex = active ? 0 : -1;
-      show($('view-' + name), active && state && state.connected);
+      show($('view-' + name), active && ready());
     }
     if (focus) $('tab-' + view).focus();
     if (view === 'log') loadLog();
+  }
+
+  function ready() {
+    return !!(state && state.connected && !relogin);
+  }
+
+  function showLogin(visible, s) {
+    if (visible && !loginOpen) {
+      $('server').value = s.server || '';
+      $('email').value = s.account || '';
+    }
+    loginOpen = visible;
+    show($('setup'), visible);
+  }
+
+  function showContact(st) {
+    show($('relogin'), !!st.rejected);
+    if (st.rejected) {
+      setText($('contact'), 'Replado nimmt die Anmeldung dieses Rechners gerade nicht an. Der Connector versucht es weiter. Bleibt die Meldung, melden Sie sich bitte neu an. Ihre freigegebenen Ordner bleiben erhalten. Antwort: ' + st.last_error);
+      $('contact').className = 'alert';
+    } else if (st.last_error) {
+      setText($('contact'), 'Problem: ' + st.last_error);
+      $('contact').className = 'alert';
+    } else if (st.last_contact) {
+      setText($('contact'), 'Letzter Kontakt mit Replado: ' + when(st.last_contact));
+      $('contact').className = 'ok';
+    } else {
+      setText($('contact'), 'Der Hintergrunddienst startet gerade.');
+      $('contact').className = 'muted';
+    }
   }
 
   function setPill(text, kind) {
@@ -374,14 +410,17 @@ const uiJS = `(function () {
     setText($('about'), 'Version ' + s.version + ' · ' + s.os);
     setText($('outdated'), s.outdated ? 'Der Replado Connector wurde auf Version ' + s.version + ' aktualisiert. Bitte diese Seite schließen und die Einstellungen über das Symbol neben der Uhr neu öffnen.' : '');
     show($('outdated'), !!s.outdated);
-    show($('setup'), !s.connected);
-    show($('tabs'), s.connected);
+    if (!s.connected) relogin = false;
+    showLogin(!ready(), s);
+    show($('tabs'), ready());
+    show($('cancel-login'), relogin);
+    setText($('login-notice'), s.notice);
+    show($('login-notice'), !!s.notice);
     show($('installed'), s.connected && s.downloaded);
     var st = s.status || {};
     var folders = s.folders || [];
     if (!s.connected) {
       setPill('Nicht verbunden', '');
-      if (!$('server').value) $('server').value = s.server || '';
     } else if (st.last_error) {
       setPill('Problem', 'warn');
     } else if (st.last_contact) {
@@ -390,17 +429,8 @@ const uiJS = `(function () {
       setPill('Startet', '');
     }
     if (s.connected) {
-      setText($('connected-text'), 'Verbunden mit ' + s.server + ' als ' + s.account + '.');
-      if (st.last_error) {
-        setText($('contact'), 'Problem: ' + st.last_error);
-        $('contact').className = 'alert';
-      } else if (st.last_contact) {
-        setText($('contact'), 'Letzter Kontakt mit Replado: ' + when(st.last_contact));
-        $('contact').className = 'ok';
-      } else {
-        setText($('contact'), 'Der Hintergrunddienst startet gerade.');
-        $('contact').className = 'muted';
-      }
+      setText($('connected-text'), 'Angemeldet bei ' + s.server + ' als ' + s.account + '.');
+      showContact(st);
     }
     show($('first-folder'), s.connected && !folders.length);
     setText($('folder-count'), folders.length ? String(folders.length) : '');
@@ -425,9 +455,19 @@ const uiJS = `(function () {
     setText($('scan-text'), st.scanned_at
       ? 'Zuletzt eingelesen: ' + when(st.scanned_at) + ' · ' + (st.sources === 1 ? '1 Datenbank gefunden.' : st.sources + ' Datenbanken gefunden.')
       : 'Noch nicht eingelesen. Das geschieht automatisch nach der Freigabe eines Ordners.');
+    var missing = st.unreadable || [];
+    setText($('unreadable'), 'Gerade nicht lesbar: ' + missing.join(', ') + '. Der Connector versucht es von selbst noch einmal.');
+    show($('unreadable'), missing.length > 0);
     setText($('confirm-text'), s.confirmation);
     if (first || !s.connected) select(view, false);
-    else for (var i = 0; i < VIEWS.length; i++) show($('view-' + VIEWS[i]), VIEWS[i] === view);
+    else for (var i = 0; i < VIEWS.length; i++) show($('view-' + VIEWS[i]), VIEWS[i] === view && ready());
+  }
+
+  function askLogin(wanted) {
+    relogin = wanted;
+    showError('');
+    render(state);
+    if (wanted) $('password').focus(); else $('relogin').focus();
   }
 
   function run(action, data, after) {
@@ -561,6 +601,8 @@ const uiJS = `(function () {
         }
         $('password').value = '';
         $('code').value = '';
+        show($('code-label'), false);
+        relogin = false;
         view = 'overview';
         render(r);
         select('overview', false);
@@ -575,6 +617,8 @@ const uiJS = `(function () {
       $('tab-' + VIEWS[i]).onkeydown = tabKeys;
     }
     $('logout').onclick = function () { run('logout'); };
+    $('relogin').onclick = function () { askLogin(true); };
+    $('cancel-login').onclick = function () { askLogin(false); };
     $('first-folder-button').onclick = openAdd;
     $('open-add').onclick = openAdd;
     $('close-add').onclick = closeAdd;
@@ -598,7 +642,10 @@ const uiJS = `(function () {
     $('more-log').onclick = function () { logLimit += PAGE; loadLog(); };
     run('state');
     setInterval(function () {
-      api('state', {}, render, function () {});
+      api('state', {}, function (s) {
+        if (!state) showError('');
+        render(s);
+      }, function () {});
       if (view === 'log') loadLog();
     }, 10000);
   }

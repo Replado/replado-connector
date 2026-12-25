@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -26,12 +27,19 @@ const (
 	resultTimeout = 60 * time.Second
 	fullRescan    = 6 * time.Hour
 	soonRescan    = time.Minute
+	idlePause     = 5 * time.Second
+	maxPause      = 5 * time.Minute
+	changeCheck   = 2 * time.Second
+	logoutTimeout = 10 * time.Second
+	signedOutCode = "connector_abgemeldet"
 	maxResponse   = 4 << 20
+	maxErrorText  = 900
 )
 
 type Status struct {
 	LastContact string   `json:"last_contact,omitempty"`
 	LastError   string   `json:"last_error,omitempty"`
+	Rejected    bool     `json:"rejected,omitempty"`
 	ScannedAt   string   `json:"scanned_at,omitempty"`
 	Sources     int      `json:"sources"`
 	Unreadable  []string `json:"unreadable,omitempty"`
@@ -158,12 +166,20 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.msg }
 
+func answeredWith(err error, status int, code string) bool {
+	e, ok := err.(*apiError)
+	return ok && e.status == status && e.code == code
+}
+
 const (
 	maxStartRetries = 12
 	maxStartWait    = 10 * time.Second
 )
 
-var startWait = time.Sleep
+var (
+	startWait = time.Sleep
+	pause     = time.Sleep
+)
 
 func serverMessage(status int, body []byte) string {
 	var r struct {
@@ -282,6 +298,11 @@ func login(cl *http.Client, server, email, password, code string) (*Config, erro
 	if err != nil {
 		return nil, err
 	}
+	old, err := readConfig()
+	damaged := err == errDamagedConfig
+	if err != nil && !damaged {
+		return nil, err
+	}
 	host, _ := os.Hostname()
 	var r struct {
 		ConnectorID string  `json:"connector_id"`
@@ -296,7 +317,7 @@ func login(cl *http.Client, server, email, password, code string) (*Config, erro
 		body["code"] = strings.TrimSpace(code)
 	}
 	err = post(cl, server+"/api/connector/v1/login", "", body, &r)
-	if ae, ok := err.(*apiError); ok && ae.status == 401 && ae.code == "zwei_faktor" {
+	if answeredWith(err, http.StatusUnauthorized, "zwei_faktor") {
 		return nil, errSecondFactor
 	}
 	if err != nil {
@@ -305,29 +326,53 @@ func login(cl *http.Client, server, email, password, code string) (*Config, erro
 	if r.Secret == "" {
 		return nil, errf("Der Server hat keinen Zugang geliefert. Ist die Adresse richtig?")
 	}
-	old := loadConfig()
-	if old.Secret != "" {
-		post(cl, old.Server+"/api/connector/v1/logout", old.Secret, map[string]string{}, nil)
+	if damaged {
+		err = setConfigAside()
 	}
-	c, err := updateConfig(func(c *Config) error {
-		c.Server, c.Account, c.ConnectorID, c.Secret, c.Known = server, strings.TrimSpace(email), r.ConnectorID, r.Secret, r.Known
-		return nil
-	})
+	c := &Config{}
+	if err == nil {
+		c, err = updateConfig(func(c *Config) error {
+			c.Server, c.Account, c.ConnectorID, c.Secret, c.Known, c.SignedOut = server, strings.TrimSpace(email), r.ConnectorID, r.Secret, r.Known, false
+			return nil
+		})
+	}
+	if err != nil {
+		endSession(cl, server, r.Secret)
+		return nil, err
+	}
+	writeStatus(func(st *Status) { st.LastContact, st.LastError, st.Rejected = "", "", false })
+	endSession(cl, old.Server, old.Secret)
 	record(Entry{Kind: "anmeldung", Text: "Angemeldet bei " + server + " als " + strings.TrimSpace(email)})
-	return c, err
+	return c, nil
+}
+
+func endSession(cl *http.Client, server, secret string) {
+	if secret == "" {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		post(cl, server+"/api/connector/v1/logout", secret, map[string]string{}, nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(logoutTimeout):
+	}
 }
 
 func logout(cl *http.Client) error {
 	c := loadConfig()
-	if c.Secret != "" {
-		post(cl, c.Server+"/api/connector/v1/logout", c.Secret, map[string]string{}, nil)
-	}
+	endSession(cl, c.Server, c.Secret)
 	_, err := updateConfig(func(c *Config) error {
-		c.Secret, c.ConnectorID, c.Account = "", "", ""
+		c.Secret, c.ConnectorID, c.Account, c.SignedOut = "", "", "", false
 		return nil
 	})
+	if err != nil {
+		return err
+	}
 	record(Entry{Kind: "abmeldung", Text: "Abgemeldet"})
-	return err
+	return nil
 }
 
 type call struct {
@@ -441,14 +486,16 @@ func pollOnce(long, short *http.Client, c *Config, s *scanner) error {
 	}
 	writeStatus(func(st *Status) {
 		st.LastContact = time.Now().Format(time.RFC3339)
-		st.LastError = ""
+		st.LastError, st.Rejected = "", false
 	})
 	if len(r.Known) > 0 {
 		addKnown(r.Known)
-		updateConfig(func(cc *Config) error {
+		if _, err := updateConfig(func(cc *Config) error {
 			cc.Known = r.Known
 			return nil
-		})
+		}); err != nil {
+			log.Printf("Beschreibungen: %v", err)
+		}
 	}
 	if r.Rescan {
 		s.ensure(c, true)
@@ -486,11 +533,11 @@ func answer(cl *http.Client, c *Config, k call) {
 	}
 	e := Entry{Kind: "abfrage", Tool: k.Tool, Source: a.Source, Table: a.Table, Ms: int64(time.Since(t) / time.Millisecond)}
 	if err != nil {
-		out["error"] = err.Error()
-		e.Error = err.Error()
+		e.Error = shortened(err.Error(), maxErrorText)
+		out["error"] = e.Error
 	} else {
 		out["result"] = res
-		e.Rows = rowsOf(res)
+		e.Rows, e.Error = rowsOf(res), problemsOf(res)
 	}
 	record(e)
 	for i := 0; i < 3; i++ {
@@ -503,6 +550,20 @@ func answer(cl *http.Client, c *Config, k call) {
 	}
 }
 
+func problemsOf(res interface{}) string {
+	m, _ := res.(map[string]interface{})
+	problems, _ := m["errors"].(map[string]string)
+	return shortened(problemList(problems), maxErrorText)
+}
+
+func shortened(text string, max int) string {
+	r := []rune(text)
+	if len(r) <= max {
+		return text
+	}
+	return string(r[:max-1]) + "…"
+}
+
 func toolAllowed(name string) bool {
 	switch name {
 	case "describe_table", "query", "search":
@@ -511,44 +572,85 @@ func toolAllowed(name string) bool {
 	return false
 }
 
+type service struct {
+	long, short *http.Client
+	scanner     *scanner
+	failures    uint
+}
+
 func runServe() {
 	c := loadConfig()
 	addKnown(c.Known)
 	loadKnownFile(appDir())
 	log.Printf("Start %s auf %s", version, osVersion())
-	long := httpClient(pollTimeout)
-	short := httpClient(resultTimeout)
-	s := &scanner{}
-	backoff := 5 * time.Second
+	s := &service{long: httpClient(pollTimeout), short: httpClient(resultTimeout), scanner: &scanner{}}
 	for {
-		c = loadConfig()
-		s.ensure(c, false)
-		if c.Secret == "" {
-			time.Sleep(5 * time.Second)
-			continue
+		c, wait := s.step()
+		waitForChange(c, wait)
+	}
+}
+
+func (s *service) step() (*Config, time.Duration) {
+	c, err := readConfig()
+	if err != nil {
+		return c, s.failed(err, false)
+	}
+	s.scanner.ensure(c, false)
+	if c.Secret == "" {
+		return c, idlePause
+	}
+	err = pollOnce(s.long, s.short, c, s.scanner)
+	if err == nil {
+		s.failures = 0
+		return c, 0
+	}
+	if now, unread := readConfig(); unread == nil && now.Secret != c.Secret {
+		return now, 0
+	}
+	if answeredWith(err, http.StatusUnauthorized, signedOutCode) {
+		if err = endAccess(c); err == nil {
+			return c, idlePause
 		}
-		err := pollOnce(long, short, c, s)
-		if err == nil {
-			backoff = 5 * time.Second
-			continue
+	}
+	e, answered := err.(*apiError)
+	return c, s.failed(err, answered && e.status == http.StatusUnauthorized)
+}
+
+func (s *service) failed(err error, rejected bool) time.Duration {
+	log.Printf("Problem: %v", err)
+	if rejected && !readStatus().Rejected {
+		record(Entry{Kind: "anmeldung", Text: "Anmeldung abgelehnt", Error: err.Error()})
+	}
+	writeStatus(func(st *Status) { st.LastError, st.Rejected = err.Error(), rejected })
+	wait := maxPause
+	if s.failures < 6 {
+		wait = idlePause << s.failures
+	}
+	s.failures++
+	return wait
+}
+
+func endAccess(c *Config) error {
+	log.Printf("Zugang ungültig, Connector wurde in Replado entfernt")
+	_, err := updateConfig(func(cc *Config) error {
+		if cc.Secret == c.Secret {
+			cc.Secret, cc.ConnectorID, cc.SignedOut = "", "", true
 		}
-		if ae, ok := err.(*apiError); ok && ae.status == 401 {
-			log.Printf("Zugang ungültig, Connector wurde in Replado entfernt")
-			record(Entry{Kind: "abmeldung", Text: "Replado hat den Zugang beendet. Bitte neu anmelden."})
-			updateConfig(func(cc *Config) error {
-				if cc.Secret == c.Secret {
-					cc.Secret, cc.ConnectorID = "", ""
-				}
-				return nil
-			})
-			writeStatus(func(st *Status) { st.LastError = "Zugang beendet, bitte neu anmelden" })
-			continue
-		}
-		log.Printf("Verbindung: %v", err)
-		writeStatus(func(st *Status) { st.LastError = err.Error() })
-		time.Sleep(backoff)
-		if backoff < 5*time.Minute {
-			backoff *= 2
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	record(Entry{Kind: "abmeldung", Text: "Replado hat den Zugang beendet. Bitte neu anmelden."})
+	writeStatus(func(st *Status) { st.LastError, st.Rejected = "", false })
+	return nil
+}
+
+func waitForChange(c *Config, wait time.Duration) {
+	for until := time.Now().Add(wait); time.Now().Before(until); {
+		pause(changeCheck)
+		if now, err := readConfig(); err == nil && !reflect.DeepEqual(now, c) {
+			return
 		}
 	}
 }

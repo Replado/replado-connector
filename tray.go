@@ -36,11 +36,7 @@ func currentTrayState(c *Config, st Status, now time.Time) trayState {
 }
 
 func trayTip(s trayState) string {
-	r := []rune(trayAppName + "\n" + s.text)
-	if len(r) > trayTipMax {
-		r = append(r[:trayTipMax-1], '…')
-	}
-	return string(r)
+	return shortened(trayAppName+"\n"+s.text, trayTipMax)
 }
 
 func iconFile(online bool) []byte {

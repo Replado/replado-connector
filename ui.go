@@ -146,6 +146,9 @@ func (u *uiServer) handle(action string, body []byte) (interface{}, error) {
 	case "ping":
 		return map[string]bool{"ok": true}, nil
 	case "state":
+		if _, err := readConfig(); err != nil && err != errDamagedConfig {
+			return nil, err
+		}
 		return u.state(), nil
 	case "login":
 		if _, err := login(u.client, req.Server, req.Email, req.Password, req.Code); err != nil {
@@ -212,8 +215,18 @@ func (u *uiServer) handle(action string, body []byte) (interface{}, error) {
 	return nil, errf("Unbekannte Aktion")
 }
 
+func signInNotice(c *Config, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	if c.SignedOut {
+		return "Replado hat diesen Rechner abgemeldet. Bitte melden Sie sich neu an. Ihre freigegebenen Ordner bleiben erhalten."
+	}
+	return ""
+}
+
 func (u *uiServer) state() map[string]interface{} {
-	c := loadConfig()
+	c, err := readConfig()
 	folders := c.Folders
 	if folders == nil {
 		folders = []Folder{}
@@ -231,6 +244,7 @@ func (u *uiServer) state() map[string]interface{} {
 		"server":       c.Server,
 		"account":      c.Account,
 		"connected":    c.Secret != "",
+		"notice":       signInNotice(c, err),
 		"folders":      folders,
 		"status":       st,
 		"rescan_at":    c.RescanAt,

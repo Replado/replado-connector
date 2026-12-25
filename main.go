@@ -132,17 +132,30 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 	case "logout":
 		return logout(httpClient(30 * time.Second))
 	case "status":
-		c := loadConfig()
+		c, err := readConfig()
+		if err != nil {
+			return err
+		}
 		st := readStatus()
-		if c.Secret == "" {
-			fmt.Fprintln(out, "Nicht angemeldet.")
-		} else {
-			fmt.Fprintf(out, "Verbunden mit %s als %s\n", c.Server, c.Account)
+		switch {
+		case c.Secret == "":
+			fmt.Fprintln(out, nonEmpty(signInNotice(c, nil), "Nicht angemeldet."))
+		case st.Rejected:
+			fmt.Fprintf(out, "%s nimmt die Anmeldung als %s nicht an. Bleibt das so, bitte mit login neu anmelden. Die freigegebenen Ordner bleiben erhalten.\n", c.Server, c.Account)
+		default:
+			fmt.Fprintf(out, "Angemeldet bei %s als %s\n", c.Server, c.Account)
 		}
 		fmt.Fprintf(out, "Letzter Kontakt: %s\nLetzter Fehler: %s\nEingelesen: %s, %d Datenbanken\n", st.LastContact, st.LastError, st.ScannedAt, st.Sources)
+		for _, p := range st.Unreadable {
+			fmt.Fprintln(out, "Nicht lesbar:", p)
+		}
 		return nil
 	case "folders":
-		for _, f := range loadConfig().Folders {
+		c, err := readConfig()
+		if err != nil {
+			return err
+		}
+		for _, f := range c.Folders {
 			fmt.Fprintf(out, "%s  (Lizenz bestätigt %s)\n", f.Path, f.ConfirmedAt)
 		}
 		return nil

@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io/ioutil"
 	"os"
 	"path/filepath"
-	"sync"
+	"time"
 )
+
+var configPatience = 3 * time.Second
+
+var errDamagedConfig = errf("Die Einstellungen dieses Rechners sind beschädigt. Bitte melden Sie sich neu an und geben Sie Ihre Ordner noch einmal frei.")
 
 type Folder struct {
 	Path         string `json:"path"`
@@ -20,49 +25,86 @@ type Config struct {
 	Account     string   `json:"account,omitempty"`
 	ConnectorID string   `json:"connector_id,omitempty"`
 	Secret      string   `json:"secret,omitempty"`
+	SignedOut   bool     `json:"signed_out,omitempty"`
 	Folders     []Folder `json:"folders,omitempty"`
 	Known       []Known  `json:"known,omitempty"`
 	RescanAt    int64    `json:"rescan_at,omitempty"`
 }
 
-var configMu sync.Mutex
-
 func configPath() string { return filepath.Join(appDir(), "connector.json") }
 
-func loadConfig() *Config {
-	configMu.Lock()
-	defer configMu.Unlock()
-	c := &Config{}
-	if b, err := ioutil.ReadFile(configPath()); err == nil {
-		json.Unmarshal(b, c)
+func readPatiently(path string) (b []byte, err error) {
+	err = whileBusy(time.Now().Add(configPatience), func() error {
+		b, err = ioutil.ReadFile(path)
+		return err
+	})
+	return b, err
+}
+
+func readConfig() (*Config, error) {
+	b, err := readPatiently(configPath())
+	if os.IsNotExist(err) {
+		b, err = readPatiently(freshPath(configPath()))
 	}
+	if os.IsNotExist(err) {
+		return &Config{}, nil
+	}
+	if err != nil {
+		return &Config{}, errf("Die Einstellungen lassen sich gerade nicht lesen (%v). Bitte gleich noch einmal versuchen.", cause(err))
+	}
+	c := &Config{}
+	if json.Unmarshal(b, c) != nil {
+		return &Config{}, errDamagedConfig
+	}
+	return c, nil
+}
+
+func loadConfig() *Config {
+	c, _ := readConfig()
 	return c
 }
 
 func (c *Config) save() error {
-	configMu.Lock()
-	defer configMu.Unlock()
-	if err := os.MkdirAll(appDir(), 0700); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := configPath() + ".neu"
-	if err := ioutil.WriteFile(tmp, b, 0600); err != nil {
-		return err
+	if err = writeFresh(configPath(), bytes.NewReader(b), 0600); err == nil {
+		err = useFresh(configPath(), configPatience)
 	}
-	os.Remove(configPath())
-	return os.Rename(tmp, configPath())
+	if err != nil {
+		return notSaved(err)
+	}
+	return nil
+}
+
+func notSaved(err error) error {
+	return errf("Die Einstellungen ließen sich nicht speichern (%v). Bitte noch einmal versuchen.", cause(err))
 }
 
 func updateConfig(change func(c *Config) error) (*Config, error) {
-	c := loadConfig()
+	unlock, err := lockPath(configPath()+".lock", 3*configPatience)
+	if err != nil {
+		return &Config{}, notSaved(err)
+	}
+	defer unlock()
+	c, err := readConfig()
+	if err != nil {
+		return c, err
+	}
 	if err := change(c); err != nil {
 		return c, err
 	}
 	return c, c.save()
+}
+
+func setConfigAside() error {
+	for _, path := range []string{configPath(), freshPath(configPath())} {
+		if err := moveFile(path, configPath()+".defekt", configPatience); err != nil && !os.IsNotExist(err) {
+			return notSaved(err)
+		}
+	}
+	return nil
 }
 
 func (c *Config) confirmedPaths() []string {
