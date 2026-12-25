@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io/ioutil"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -179,6 +180,26 @@ func TestNewLoginReplacesTheOldAccessOnlyWhenSaved(t *testing.T) {
 	}
 	if c, _ := readConfig(); c.Secret != "lc_3" || len(c.Folders) != 1 || len(fake.logouts) != 2 || fake.logouts[1] != "lc_1" {
 		t.Fatalf("neuer Zugang %q, abgemeldet %v", c.Secret, fake.logouts)
+	}
+}
+
+func TestPasswordIsNotPassedOn(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{}
+	srv := fake.start()
+	defer srv.Close()
+	defer os.Unsetenv(passwordVariable)
+	for _, args := range [][]string{{"login", "--server", srv.URL, "--email", "admin@firma.de", "--ohne-dienst"}, {"version"}} {
+		os.Setenv(passwordVariable, "richtig")
+		if err := runCommand(args, ioutil.Discard, strings.NewReader("")); err != nil {
+			t.Fatal(err)
+		}
+		if _, there := os.LookupEnv(passwordVariable); there {
+			t.Errorf("%s: das Passwort steht noch in der Umgebung und geht an den Hintergrunddienst", args[0])
+		}
+	}
+	if fake.logins != 1 {
+		t.Errorf("%d Anmeldungen", fake.logins)
 	}
 }
 

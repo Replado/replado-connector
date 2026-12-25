@@ -80,6 +80,18 @@ func lockFile(f *os.File) error {
 
 func unlockFile(f *os.File) { syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
 
+func ownerForRoot(folder string) (int, int, bool) {
+	st, err := os.Stat(folder)
+	if err != nil || os.Geteuid() != 0 {
+		return 0, 0, false
+	}
+	owner, known := st.Sys().(*syscall.Stat_t)
+	if !known {
+		return 0, 0, false
+	}
+	return int(owner.Uid), int(owner.Gid), true
+}
+
 func fileLocked(err error) bool {
 	errno, ok := cause(err).(syscall.Errno)
 	return ok && (errno == syscall.EAGAIN || errno == syscall.EBUSY)
@@ -201,8 +213,8 @@ func hasSystemdUser() bool {
 func hasScreen() bool { return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" }
 
 func writeEntry(path, content string) error {
-	os.MkdirAll(filepath.Dir(path), 0755)
-	return ioutil.WriteFile(path, []byte(content), 0644)
+	makeFolder(filepath.Dir(path), 0755)
+	return saveFile(path, []byte(content), 0644)
 }
 
 func setAutostart(exe string) error {

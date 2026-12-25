@@ -38,8 +38,8 @@ func record(e Entry) {
 		os.Remove(p + ".alt")
 		os.Rename(p, p+".alt")
 	}
-	os.MkdirAll(appDir(), 0700)
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	makeFolder(appDir(), 0700)
+	f, err := createFile(p, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return
 	}

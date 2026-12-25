@@ -105,6 +105,57 @@ func TestInterruptedSaveIsRecovered(t *testing.T) {
 	}
 }
 
+func TestCompleteLeftoverReplacesDamagedSettings(t *testing.T) {
+	defer useAppDir(t)()
+	signedInConfig(t, "/daten")
+	complete, _ := ioutil.ReadFile(configPath())
+	const damaged = `{"server":"https://replado.firma.de","folders":[{"path":"/daten`
+	writeFile(t, freshPath(configPath()), complete)
+	writeFile(t, configPath(), []byte(damaged))
+	if c, err := readConfig(); err != nil || c.Secret != "lc_geheim" || len(c.Folders) != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if notice := (&uiServer{}).state()["notice"]; notice != "" {
+		t.Errorf("Hinweis trotz vollständiger Einstellungen: %q", notice)
+	}
+	old := syncFile
+	syncFile = func(f *os.File) error { return os.ErrPermission }
+	_, err := updateConfig(rescanNow)
+	syncFile = old
+	if err == nil {
+		t.Fatal("Schreibfehler verschwiegen")
+	}
+	if c, err := readConfig(); err != nil || c.Secret != "lc_geheim" || len(c.Folders) != 1 {
+		t.Fatalf("nach einem Abbruch beim nächsten Speichern: %+v %v", c, err)
+	}
+	if c, err := updateConfig(rescanNow); err != nil || c.RescanAt != 1 || c.Secret != "lc_geheim" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if b, err := ioutil.ReadFile(configPath() + ".defekt"); err != nil || string(b) != damaged {
+		t.Errorf("beschädigte Datei nicht aufgehoben: %q %v", b, err)
+	}
+}
+
+func TestTwoDamagedFilesAreBothKept(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{}
+	srv := fake.start()
+	defer srv.Close()
+	writeFile(t, configPath(), []byte("eins"))
+	writeFile(t, freshPath(configPath()), []byte("zwei"))
+	if _, err := readConfig(); err != errDamagedConfig {
+		t.Fatalf("%v", err)
+	}
+	if _, err := login(srv.Client(), srv.URL, "admin@firma.de", "richtig", ""); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{configPath(): "eins", freshPath(configPath()): "zwei"} {
+		if b, err := ioutil.ReadFile(path + ".defekt"); err != nil || string(b) != want {
+			t.Errorf("%s: %q %v", path, b, err)
+		}
+	}
+}
+
 func TestConfigFileIsCompleteAtEveryMoment(t *testing.T) {
 	defer useAppDir(t)()
 	signedInConfig(t, strings.Repeat("/lang", 2000))

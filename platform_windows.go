@@ -163,6 +163,8 @@ func unlockFile(f *os.File) {
 	procUnlockFileEx.Call(f.Fd(), 0, 1, 0, uintptr(unsafe.Pointer(&syscall.Overlapped{})))
 }
 
+func ownerForRoot(folder string) (int, int, bool) { return 0, 0, false }
+
 func fileLocked(err error) bool {
 	errno, ok := cause(err).(syscall.Errno)
 	return ok && (errno == errorSharing || errno == errorLocked || errno == errorLockUnavailable)

@@ -68,8 +68,12 @@ replado-connector status
 replado-connector log
 ```
 
-Das Passwort kommt aus der Eingabe oder aus `REPLADO_PASSWORD`. `replado-connector` ohne Angabe öffnet die
-Einrichtung im Browser, ein unbekannter Befehl zeigt alle Befehle.
+Das Passwort kommt aus der Eingabe oder aus `REPLADO_PASSWORD`. Der Connector gibt es nicht an andere Programme oder den
+Hintergrunddienst weiter. `replado-connector` ohne Angabe öffnet die Einrichtung im Browser, ein unbekannter Befehl zeigt
+alle Befehle.
+
+Die Befehle bitte ohne `sudo` mit dem Benutzer ausführen, unter dem der Connector läuft. Ein Aufruf als root schadet
+nicht: Einstellungen, Protokoll und Programm gehören danach weiter dem Besitzer des Ordners.
 
 Der Connector läuft danach auch, wenn niemand angemeldet ist, und startet mit dem Rechner. Dafür schaltet er
 `loginctl enable-linger` für den eigenen Benutzer ein. Erlaubt der Rechner das nicht ohne Administrator, sagt der
@@ -161,8 +165,9 @@ Zugang, versucht es weiter und bietet auf der Einrichtungsseite **Neu anmelden**
 in beiden Fällen erhalten.
 
 Die Einstellungen stehen in `connector.json` neben dem Programm. Der Connector ersetzt die Datei immer als Ganzes und
-erst, wenn die neue auf der Festplatte steht. Lässt sie sich nicht lesen, speichert er nichts. Ist sie beschädigt, hebt
-er sie bei der nächsten Anmeldung als `connector.json.defekt` auf.
+erst, wenn die neue auf der Festplatte steht. Lässt sie sich nicht lesen, speichert er nichts. Ist sie beschädigt, nimmt
+er die vollständige Fassung, die ein unterbrochenes Speichern als `connector.json.neu` hinterlassen hat. Gibt es keine,
+bittet er um eine neue Anmeldung. Die beschädigte Datei hebt er als `connector.json.defekt` auf.
 
 ## Updates
 

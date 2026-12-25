@@ -41,22 +41,53 @@ func readPatiently(path string) (b []byte, err error) {
 	return b, err
 }
 
-func readConfig() (*Config, error) {
-	b, err := readPatiently(configPath())
-	if os.IsNotExist(err) {
-		b, err = readPatiently(freshPath(configPath()))
-	}
-	if os.IsNotExist(err) {
-		return &Config{}, nil
-	}
+func readConfigFile(path string) (*Config, error) {
+	b, err := readPatiently(path)
 	if err != nil {
-		return &Config{}, errf("Die Einstellungen lassen sich gerade nicht lesen (%v). Bitte gleich noch einmal versuchen.", cause(err))
+		return nil, err
 	}
 	c := &Config{}
 	if json.Unmarshal(b, c) != nil {
-		return &Config{}, errDamagedConfig
+		return nil, errDamagedConfig
 	}
 	return c, nil
+}
+
+func readConfig() (*Config, error) {
+	c, err := readConfigFile(configPath())
+	if os.IsNotExist(err) || err == errDamagedConfig {
+		fresh, problem := readConfigFile(freshPath(configPath()))
+		if !os.IsNotExist(problem) {
+			c, err = fresh, problem
+		}
+	}
+	switch {
+	case err == nil:
+		return c, nil
+	case os.IsNotExist(err):
+		return &Config{}, nil
+	case err == errDamagedConfig:
+		return &Config{}, err
+	case os.IsPermission(err):
+		return &Config{}, errf("Dieser Benutzer darf die Einstellungen in %s nicht lesen. Bitte den Connector mit dem Benutzer öffnen, der ihn eingerichtet hat.", appDir())
+	}
+	return &Config{}, errf("Die Einstellungen lassen sich gerade nicht lesen (%v). Bitte gleich noch einmal versuchen.", cause(err))
+}
+
+func finishInterruptedSave() error {
+	_, err := readConfigFile(configPath())
+	if !os.IsNotExist(err) && err != errDamagedConfig {
+		return nil
+	}
+	if _, unfinished := readConfigFile(freshPath(configPath())); unfinished != nil {
+		return nil
+	}
+	if err == errDamagedConfig {
+		if err := setAside(configPath()); err != nil {
+			return err
+		}
+	}
+	return moveFile(freshPath(configPath()), configPath(), configPatience)
 }
 
 func loadConfig() *Config {
@@ -88,6 +119,9 @@ func updateConfig(change func(c *Config) error) (*Config, error) {
 		return &Config{}, notSaved(err)
 	}
 	defer unlock()
+	if err := finishInterruptedSave(); err != nil {
+		return &Config{}, notSaved(err)
+	}
 	c, err := readConfig()
 	if err != nil {
 		return c, err
@@ -98,9 +132,17 @@ func updateConfig(change func(c *Config) error) (*Config, error) {
 	return c, c.save()
 }
 
+func setAside(path string) error {
+	err := moveFile(path, path+".defekt", configPatience)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 func setConfigAside() error {
 	for _, path := range []string{configPath(), freshPath(configPath())} {
-		if err := moveFile(path, configPath()+".defekt", configPatience); err != nil && !os.IsNotExist(err) {
+		if err := setAside(path); err != nil {
 			return notSaved(err)
 		}
 	}

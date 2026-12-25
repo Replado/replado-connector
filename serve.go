@@ -58,8 +58,8 @@ func writeStatus(change func(s *Status)) {
 	change(&s)
 	s.Version = version
 	b, _ := json.Marshal(s)
-	os.MkdirAll(appDir(), 0700)
-	ioutil.WriteFile(statusPath(), b, 0600)
+	makeFolder(appDir(), 0700)
+	saveFile(statusPath(), b, 0600)
 }
 
 func readStatus() Status {

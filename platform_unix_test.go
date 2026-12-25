@@ -5,6 +5,7 @@ package main
 
 import (
 	"io/ioutil"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,6 +72,51 @@ const (
 	noLinger    = `if [ "$1" = enable-linger ]; then echo "Could not enable linger: Access denied" >&2; exit 1; else echo Linger=no; fi`
 	program     = "/home/max/.config/replado-connector/replado-connector"
 )
+
+func TestRootLeavesEverythingToTheOwnerOfTheFolder(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("nur als root")
+	}
+	const julia = 1234
+	home := tempDir(t)
+	defer os.RemoveAll(home)
+	if err := os.Chown(home, julia, julia); err != nil {
+		t.Fatal(err)
+	}
+	old := os.Getenv("REPLADO_CONNECTOR_DIR")
+	defer os.Setenv("REPLADO_CONNECTOR_DIR", old)
+	os.Setenv("REPLADO_CONNECTOR_DIR", filepath.Join(home, ".config", "replado-connector"))
+	writeProtocol := func() {
+		record(Entry{Kind: "ordner", Text: strings.Repeat("x", maxProtocolBytes)})
+		record(Entry{Kind: "ordner", Text: "nach dem Wechsel"})
+	}
+	signedInConfig(t, "/daten")
+	writeProtocol()
+	writeStatus(func(st *Status) { st.Sources = 1 })
+	setupLog()
+	log.SetOutput(os.Stderr)
+	if !singleInstance() {
+		t.Fatal("zweite Instanz")
+	}
+	instanceLock.Close()
+	if err := writeEntry(filepath.Join(home, "Library", "LaunchAgents", "start.plist"), "x"); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	filepath.Walk(home, func(path string, fi os.FileInfo, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		if owner := fi.Sys().(*syscall.Stat_t); owner.Uid != julia || owner.Gid != julia {
+			t.Errorf("%s gehört %d:%d", path, owner.Uid, owner.Gid)
+		}
+		return nil
+	})
+	if seen < 14 {
+		t.Errorf("nur %d Dateien und Ordner geprüft", seen)
+	}
+}
 
 func TestServerWithSystemdKeepsRunningWithoutLogin(t *testing.T) {
 	f, restore := newFakeLinux(t, false, map[string]string{"systemctl": "exit 0", "loginctl": fakeLinger, "crontab": fakeCrontab})

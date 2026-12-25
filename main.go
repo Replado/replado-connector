@@ -16,6 +16,8 @@ import (
 
 const version = "0.6.0"
 
+const passwordVariable = "REPLADO_PASSWORD"
+
 const usage = `Replado Connector ` + version + `
 
 Ohne Angabe öffnet sich die Einrichtung im Browser.
@@ -85,7 +87,14 @@ func positional(args []string) []string {
 	return out
 }
 
+func takePassword() string {
+	password := os.Getenv(passwordVariable)
+	os.Unsetenv(passwordVariable)
+	return password
+}
+
 func runCommand(args []string, out io.Writer, in io.Reader) error {
+	password := takePassword()
 	rest := args[1:]
 	switch args[0] {
 	case "ui":
@@ -111,7 +120,6 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 		fmt.Fprintln(out, version)
 		return nil
 	case "login":
-		password := os.Getenv("REPLADO_PASSWORD")
 		if password == "" {
 			fmt.Fprint(out, "Passwort: ")
 			line, _ := bufio.NewReader(in).ReadString('\n')
@@ -342,12 +350,12 @@ func uninstall() error {
 }
 
 func setupLog() {
-	os.MkdirAll(appDir(), 0700)
+	makeFolder(appDir(), 0700)
 	p := filepath.Join(appDir(), "connector.log")
 	if st, err := os.Stat(p); err == nil && st.Size() > 2<<20 {
 		os.Rename(p, p+".alt")
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := createFile(p, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		log.SetOutput(ioutil.Discard)
 		return

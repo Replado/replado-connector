@@ -42,7 +42,8 @@ func programDir() string {
 
 func installationOf(program string) string {
 	dir := filepath.Dir(program)
-	if !strings.EqualFold(filepath.Base(program), exeName()) || !fileExists(filepath.Join(dir, "connector.json")) {
+	settings := filepath.Join(dir, "connector.json")
+	if !strings.EqualFold(filepath.Base(program), exeName()) || !fileExists(settings) && !fileExists(freshPath(settings)) {
 		return ""
 	}
 	return dir
