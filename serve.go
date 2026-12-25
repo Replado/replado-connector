@@ -237,7 +237,7 @@ func send(cl *http.Client, endpoint, secret string, b []byte) (int, time.Duratio
 	}
 	resp, err := cl.Do(req)
 	if err != nil {
-		return 0, 0, reply{}, err
+		return 0, 0, reply{}, connectError(endpoint, err)
 	}
 	defer resp.Body.Close()
 	rb, err := ioutil.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
@@ -249,6 +249,28 @@ func send(cl *http.Client, endpoint, secret string, b []byte) (int, time.Duratio
 	}
 	wait, _ := retryAfter(resp)
 	return resp.StatusCode, wait, reply{body: rb, code: resp.Header.Get("X-Replado-Code")}, nil
+}
+
+func connectError(endpoint string, err error) error {
+	host := endpoint
+	if u, perr := url.Parse(endpoint); perr == nil && u.Host != "" {
+		host = u.Hostname()
+	}
+	text := err.Error()
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		return errf("%s antwortet nicht. Bitte prüfen, ob das Gerät mit Replado eingeschaltet und im Netz erreichbar ist.", host)
+	}
+	switch {
+	case strings.Contains(text, "no such host"):
+		return errf("Die Adresse %s wurde nicht gefunden. Bitte die Schreibweise prüfen.", host)
+	case strings.Contains(text, "x509") || strings.Contains(text, "certificate"):
+		return errf("Das Zertifikat von %s wird nicht anerkannt. Bitte die Adresse so eingeben, wie Sie Replado im Browser öffnen.", host)
+	case strings.Contains(text, "refused"):
+		return errf("Unter %s antwortet kein Replado. Bitte prüfen, ob Replado läuft und ob Adresse und Port stimmen.", host)
+	case strings.HasSuffix(host, ".replado.cloud"):
+		return errf("Ihr Replado unter %s ist gerade nicht erreichbar. Bitte prüfen, ob das Gerät, auf dem Replado läuft, eingeschaltet und mit dem Internet verbunden ist.", host)
+	}
+	return errf("Keine Verbindung zu %s. Bitte die Adresse und die Netzwerkverbindung prüfen.", host)
 }
 
 var errSecondFactor = errf("Bitte den Code aus Ihrer Authenticator-App eingeben.")

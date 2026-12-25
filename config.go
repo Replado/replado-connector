@@ -8,8 +8,6 @@ import (
 	"sync"
 )
 
-const defaultServer = "https://replado.com"
-
 type Folder struct {
 	Path         string `json:"path"`
 	Confirmed    bool   `json:"confirmed"`
@@ -34,12 +32,9 @@ func configPath() string { return filepath.Join(appDir(), "connector.json") }
 func loadConfig() *Config {
 	configMu.Lock()
 	defer configMu.Unlock()
-	c := &Config{Server: defaultServer}
+	c := &Config{}
 	if b, err := ioutil.ReadFile(configPath()); err == nil {
 		json.Unmarshal(b, c)
-	}
-	if c.Server == "" {
-		c.Server = defaultServer
 	}
 	return c
 }

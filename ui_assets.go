@@ -10,7 +10,7 @@ const uiHTML = `<!doctype html>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<header class="top">
+<div class="top">
   <div class="top-inner">
     <div class="brand">
       <span class="logo" aria-hidden="true">R</span>
@@ -21,24 +21,24 @@ const uiHTML = `<!doctype html>
   <div id="tabs" class="tabs" role="tablist" aria-label="Bereiche" hidden>
     <button type="button" role="tab" id="tab-overview" aria-controls="view-overview" data-view="overview">Übersicht</button><button type="button" role="tab" id="tab-folders" aria-controls="view-folders" data-view="folders">Ordner <span id="folder-count" class="count"></span></button><button type="button" role="tab" id="tab-log" aria-controls="view-log" data-view="log">Protokoll</button>
   </div>
-</header>
-<main>
+</div>
+<div class="main">
   <div id="outdated" class="notice" role="status" hidden></div>
   <div id="error" class="alert" role="alert" hidden></div>
 
-  <section id="setup" class="card narrow" aria-labelledby="h-login" hidden>
+  <div id="setup" class="card narrow" aria-labelledby="h-login" hidden>
     <h1 id="h-login">Mit Replado verbinden</h1>
     <p class="muted">Melden Sie sich mit Ihrem Replado-Zugang an. Das geht nur als Administrator.</p>
     <form id="login">
-      <label>Adresse Ihres Replado<input id="server" type="url" autocomplete="url" required placeholder="https://replado.ihre-firma.de"></label>
-      <label>E-Mail<input id="email" type="email" autocomplete="username" required></label>
+      <label>Adresse Ihres Replado<input id="server" type="url" autocomplete="url" required placeholder="https://ihr-name.replado.cloud" aria-describedby="server-hint"><span id="server-hint" class="hint">So, wie Sie Replado im Browser öffnen, zum Beispiel https://ihr-name.replado.cloud oder http://192.168.1.20:8000</span></label>
+      <label>E-Mail<input id="email" type="email" autocomplete="username" required placeholder="name@ihre-firma.de"></label>
       <label>Passwort<input id="password" type="password" autocomplete="current-password" required></label>
       <label id="code-label" hidden>Code aus der Authenticator-App<input id="code" inputmode="numeric" autocomplete="one-time-code"></label>
       <button type="submit" id="login-button" class="wide">Anmelden</button>
     </form>
-  </section>
+  </div>
 
-  <section id="view-overview" class="view" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1" hidden>
+  <div id="view-overview" class="view" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1" hidden>
     <p id="installed" class="notice" role="status" hidden>Der Replado Connector ist jetzt auf diesem Rechner installiert und startet automatisch mit. Die heruntergeladene Datei wird nicht mehr gebraucht und kann gelöscht werden.</p>
     <div id="first-folder" class="card highlight" hidden>
       <h2>Nächster Schritt: Ordner freigeben</h2>
@@ -57,9 +57,9 @@ const uiHTML = `<!doctype html>
       <button type="button" id="rescan" class="secondary">Jetzt neu einlesen</button>
     </div>
     <p class="footer-actions"><button type="button" id="logout" class="link">Abmelden und Verbindung trennen</button></p>
-  </section>
+  </div>
 
-  <section id="view-folders" class="view" role="tabpanel" aria-labelledby="tab-folders" tabindex="-1" hidden>
+  <div id="view-folders" class="view" role="tabpanel" aria-labelledby="tab-folders" tabindex="-1" hidden>
     <div class="card">
       <div class="card-head">
         <h2>Freigegebene Ordner</h2>
@@ -91,9 +91,9 @@ const uiHTML = `<!doctype html>
         <button type="button" id="add" disabled>Ordner freigeben</button>
       </div>
     </div>
-  </section>
+  </div>
 
-  <section id="view-log" class="view" role="tabpanel" aria-labelledby="tab-log" tabindex="-1" hidden>
+  <div id="view-log" class="view" role="tabpanel" aria-labelledby="tab-log" tabindex="-1" hidden>
     <div class="card">
       <div class="card-head">
         <h2>Protokoll</h2>
@@ -112,8 +112,8 @@ const uiHTML = `<!doctype html>
       <button type="button" id="more-log" class="secondary" hidden>Ältere Einträge anzeigen</button>
       <p class="small muted">Der Connector behält nur die jüngsten Einträge, insgesamt höchstens etwa 2 MB. Ältere löscht er selbst.</p>
     </div>
-  </section>
-</main>
+  </div>
+</div>
 <script src="/app.js"></script>
 </body>
 </html>
@@ -121,18 +121,17 @@ const uiHTML = `<!doctype html>
 
 const uiCSS = `* { box-sizing: border-box; }
 [hidden] { display: none !important; }
-header, main, section, nav, footer { display: block; }
 html { background: #f4f5f2; }
 body { margin: 0; background: #f4f5f2; color: #1d231f; font: 16px/1.5 "Segoe UI", system-ui, -apple-system, Tahoma, sans-serif; }
 .top { background: #ffffff; border-bottom: 1px solid #e1e5df; }
-.top-inner, .tabs, main { max-width: 820px; margin: 0 auto; padding: 0 20px; }
+.top-inner, .tabs, .main { max-width: 820px; margin: 0 auto; padding: 0 20px; }
 .top-inner { padding-top: 16px; padding-bottom: 14px; overflow: hidden; }
 .brand { float: left; }
 .logo { display: inline-block; vertical-align: middle; width: 36px; height: 36px; line-height: 36px; text-align: center; border-radius: 9px; background: #1f5c46; color: #ffffff; font-weight: bold; font-size: 18px; margin-right: 10px; }
 .brand-text { display: inline-block; vertical-align: middle; }
 .name { display: block; font-weight: 600; font-size: 17px; line-height: 1.2; }
 .about { display: block; font-size: 13px; color: #5d665f; }
-.pill { float: right; margin-top: 6px; padding: 4px 12px 4px 26px; border-radius: 999px; font-size: 14px; font-weight: 600; position: relative; background: #eef0ec; color: #4a524c; }
+.pill { float: right; margin-top: 6px; padding: 4px 12px 4px 26px; border-radius: 999px; font-size: 14px; font-weight: 600; position: relative; background: #eef0ec; color: #4a524c; *padding-left: 12px; }
 .pill:before { content: ""; position: absolute; left: 11px; top: 50%; margin-top: -4px; width: 8px; height: 8px; border-radius: 50%; background: #8b938d; }
 .pill.ok { background: #e3f1ea; color: #1f5c46; }
 .pill.ok:before { background: #2e8a64; }
@@ -144,7 +143,7 @@ body { margin: 0; background: #f4f5f2; color: #1d231f; font: 16px/1.5 "Segoe UI"
 .tabs button[aria-selected="true"] { color: #1f5c46; border-bottom-color: #1f5c46; }
 .count { display: inline-block; min-width: 22px; padding: 0 7px; margin-left: 4px; border-radius: 999px; background: #eef0ec; color: #4a524c; font-size: 13px; line-height: 20px; text-align: center; }
 .count:empty { display: none; }
-main { padding-top: 8px; padding-bottom: 40px; }
+.main { padding-top: 8px; padding-bottom: 40px; }
 h1 { font-size: 22px; margin: 0 0 6px; }
 h2 { font-size: 18px; margin: 0 0 8px; }
 h3 { font-size: 16px; margin: 16px 0 8px; }
@@ -159,11 +158,12 @@ p { margin: 0 0 10px; }
 .card-head h2 { float: left; margin-top: 6px; }
 .card-head button, .card-head .inline { float: right; margin: 0; }
 label { display: block; margin: 12px 0; font-weight: 600; }
-label input { display: block; width: 100%; margin-top: 4px; font-weight: normal; }
+label input { display: block; width: 100%; *width: 94%; margin-top: 4px; font-weight: normal; }
+.hint { display: block; margin-top: 6px; font-size: 14px; font-weight: normal; color: #5d665f; }
 label.inline { font-weight: 600; font-size: 15px; }
 label.inline select { margin-left: 8px; }
 input, select { font: inherit; padding: 9px 12px; border: 1px solid #c9cec6; border-radius: 9px; background: #ffffff; color: #1d231f; }
-#path { width: 100%; margin-top: 4px; }
+#path { width: 100%; *width: 94%; margin-top: 4px; }
 input:focus, select:focus, button:focus { outline: 3px solid #9cc9b3; outline-offset: 1px; }
 .tabs button:focus { outline-offset: -3px; }
 button:focus:not(:focus-visible) { outline: 0; }
@@ -192,7 +192,7 @@ button[disabled] { opacity: 0.5; cursor: default; }
 .ok { color: #1f5c46; font-weight: 600; }
 .notice { background: #e3f1ea; color: #1f5c46; padding: 12px 16px; border-radius: 10px; margin-top: 16px; }
 .log { list-style: none; padding: 0; margin: 8px 0 12px; }
-.log li { padding: 10px 0 10px 16px; border-bottom: 1px solid #e9ece7; position: relative; }
+.log li { padding: 10px 0 10px 16px; *padding-left: 0; border-bottom: 1px solid #e9ece7; position: relative; }
 .log li:before { content: ""; position: absolute; left: 0; top: 18px; width: 7px; height: 7px; border-radius: 50%; background: #9cc9b3; }
 .log li.failed:before { background: #c0392b; }
 .log li.setup:before { background: #8b938d; }
@@ -210,7 +210,7 @@ button[disabled] { opacity: 0.5; cursor: default; }
 @media (prefers-color-scheme: dark) {
   html, body { background: #121513; color: #e9ece8; }
   .top { background: #1a1e1b; border-color: #2c322d; }
-  .about, .muted, .log .when, .log .detail { color: #a5ada6; }
+  .about, .muted, .hint, .log .when, .log .detail { color: #a5ada6; }
   .card { background: #1a1e1b; border-color: #2c322d; box-shadow: none; }
   .card.highlight { background: #18291f; border-color: #2f5a44; }
   input, select { background: #121513; color: #e9ece8; border-color: #3a423b; }
@@ -250,6 +250,47 @@ const uiJS = `(function () {
     if (window.history && window.history.replaceState) window.history.replaceState(null, '', '/');
   }
   var $ = function (id) { return document.getElementById(id); };
+
+  function setText(node, text) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+    if (text !== undefined && text !== null && text !== '') node.appendChild(document.createTextNode(String(text)));
+  }
+
+  function each(items, fn) {
+    for (var i = 0; i < items.length; i++) fn(items[i], i);
+  }
+
+  function quote(text) {
+    return '"' + String(text).replace(/[\\"\u0000-\u001f\u2028\u2029]/g, function (c) {
+      var hex = c.charCodeAt(0).toString(16);
+      return '\\u' + '0000'.substring(hex.length) + hex;
+    }) + '"';
+  }
+
+  function toJSON(value) {
+    if (value === null || value === undefined) return 'null';
+    if (typeof value === 'string') return quote(value);
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    var parts = [];
+    for (var key in value) if (Object.prototype.hasOwnProperty.call(value, key)) parts.push(quote(key) + ':' + toJSON(value[key]));
+    return '{' + parts.join(',') + '}';
+  }
+
+  function fromJSON(text) {
+    var plain = text.replace(/\\(?:["\\\/bfnrt]|u[0-9a-fA-F]{4})/g, '@')
+      .replace(/"[^"\\\n\r]*"|true|false|null|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?/g, ']')
+      .replace(/(?:^|:|,)(?:\s*\[)+/g, '');
+    if (!/^[\],:{}\s]*$/.test(plain)) throw new Error('JSON');
+    return (new Function('return ' + text))();
+  }
+
+  var stringify = window.JSON ? function (value) { return window.JSON.stringify(value); } : toJSON;
+  var parse = window.JSON ? function (text) { return window.JSON.parse(text); } : fromJSON;
+
+  function plainButton(node) {
+    try { node.type = 'button'; } catch (e) {}
+    return node;
+  }
   var VIEWS = ['overview', 'folders', 'log'];
   var PAGE = 25;
   var state = null;
@@ -260,6 +301,7 @@ const uiJS = `(function () {
 
   function show(node, visible) {
     if (visible) node.removeAttribute('hidden'); else node.setAttribute('hidden', 'hidden');
+    node.style.display = visible ? '' : 'none';
   }
 
   function disable(node, off) {
@@ -268,13 +310,13 @@ const uiJS = `(function () {
 
   function el(tag, text, cls) {
     var node = document.createElement(tag);
-    if (text !== undefined && text !== null) node.textContent = text;
+    if (text !== undefined && text !== null) setText(node, text);
     if (cls) node.className = cls;
     return node;
   }
 
   function showError(message) {
-    $('error').textContent = message || '';
+    setText($('error'), message || '');
     show($('error'), !!message);
   }
 
@@ -286,7 +328,7 @@ const uiJS = `(function () {
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) return;
       var body = {};
-      try { body = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch (e) { body = { error: xhr.responseText }; }
+      try { body = xhr.responseText ? parse(xhr.responseText) : {}; } catch (e) { body = { error: xhr.responseText }; }
       if (xhr.status >= 200 && xhr.status < 300) {
         if (done) done(body);
         return;
@@ -294,7 +336,7 @@ const uiJS = `(function () {
       var message = xhr.status === 401 ? 'Diese Seite ist abgelaufen. Bitte den Replado Connector neu öffnen.' : (xhr.status === 0 ? 'Der Replado Connector ist nicht mehr geöffnet. Bitte neu starten.' : (body.error || 'Unbekannter Fehler'));
       if (failed) failed(message); else showError(message);
     };
-    xhr.send(JSON.stringify(data || {}));
+    xhr.send(stringify(data || {}));
   }
 
   function when(value) {
@@ -322,15 +364,15 @@ const uiJS = `(function () {
   }
 
   function setPill(text, kind) {
-    $('pill').textContent = text;
+    setText($('pill'), text);
     $('pill').className = 'pill' + (kind ? ' ' + kind : '');
   }
 
   function render(s) {
     var first = state === null;
     state = s;
-    $('about').textContent = 'Version ' + s.version + ' · ' + s.os;
-    $('outdated').textContent = s.outdated ? 'Der Replado Connector wurde auf Version ' + s.version + ' aktualisiert. Bitte diese Seite schließen und die Einstellungen über das Symbol neben der Uhr neu öffnen.' : '';
+    setText($('about'), 'Version ' + s.version + ' · ' + s.os);
+    setText($('outdated'), s.outdated ? 'Der Replado Connector wurde auf Version ' + s.version + ' aktualisiert. Bitte diese Seite schließen und die Einstellungen über das Symbol neben der Uhr neu öffnen.' : '');
     show($('outdated'), !!s.outdated);
     show($('setup'), !s.connected);
     show($('tabs'), s.connected);
@@ -348,30 +390,31 @@ const uiJS = `(function () {
       setPill('Startet', '');
     }
     if (s.connected) {
-      $('connected-text').textContent = 'Verbunden mit ' + s.server + ' als ' + s.account + '.';
+      setText($('connected-text'), 'Verbunden mit ' + s.server + ' als ' + s.account + '.');
       if (st.last_error) {
-        $('contact').textContent = 'Problem: ' + st.last_error;
+        setText($('contact'), 'Problem: ' + st.last_error);
         $('contact').className = 'alert';
       } else if (st.last_contact) {
-        $('contact').textContent = 'Letzter Kontakt mit Replado: ' + when(st.last_contact);
+        setText($('contact'), 'Letzter Kontakt mit Replado: ' + when(st.last_contact));
         $('contact').className = 'ok';
       } else {
-        $('contact').textContent = 'Der Hintergrunddienst startet gerade.';
+        setText($('contact'), 'Der Hintergrunddienst startet gerade.');
         $('contact').className = 'muted';
       }
     }
     show($('first-folder'), s.connected && !folders.length);
-    $('folder-count').textContent = folders.length ? String(folders.length) : '';
-    $('folder-summary').textContent = folders.length === 1 ? '1 Ordner freigegeben.' : (folders.length ? folders.length + ' Ordner freigegeben.' : 'Noch kein Ordner freigegeben.');
+    setText($('folder-count'), folders.length ? String(folders.length) : '');
+    show($('folder-count'), folders.length > 0);
+    setText($('folder-summary'), folders.length === 1 ? '1 Ordner freigegeben.' : (folders.length ? folders.length + ' Ordner freigegeben.' : 'Noch kein Ordner freigegeben.'));
     var list = $('folders');
-    list.textContent = '';
-    folders.forEach(function (f) {
+    setText(list, '');
+    each(folders, function (f) {
       var item = el('li');
       var text = el('div');
       text.appendChild(el('div', f.path, 'mono'));
       text.appendChild(el('div', 'Lizenz bestätigt am ' + when(f.confirmed_at), 'muted'));
       var remove = el('button', 'Entfernen', 'secondary');
-      remove.type = 'button';
+      plainButton(remove);
       remove.setAttribute('aria-label', 'Freigabe entfernen: ' + f.path);
       remove.onclick = function () { run('remove-folder', { path: f.path }); };
       item.appendChild(remove);
@@ -379,10 +422,10 @@ const uiJS = `(function () {
       list.appendChild(item);
     });
     show($('no-folders'), !folders.length);
-    $('scan-text').textContent = st.scanned_at
+    setText($('scan-text'), st.scanned_at
       ? 'Zuletzt eingelesen: ' + when(st.scanned_at) + ' · ' + (st.sources === 1 ? '1 Datenbank gefunden.' : st.sources + ' Datenbanken gefunden.')
-      : 'Noch nicht eingelesen. Das geschieht automatisch nach der Freigabe eines Ordners.';
-    $('confirm-text').textContent = s.confirmation;
+      : 'Noch nicht eingelesen. Das geschieht automatisch nach der Freigabe eines Ordners.');
+    setText($('confirm-text'), s.confirmation);
     if (first || !s.connected) select(view, false);
     else for (var i = 0; i < VIEWS.length; i++) show($('view-' + VIEWS[i]), VIEWS[i] === view);
   }
@@ -405,9 +448,9 @@ const uiJS = `(function () {
     if (!state || !state.connected) return;
     api('log', { filter: $('log-filter').value, limit: logLimit }, function (r) {
       var list = $('log');
-      list.textContent = '';
+      setText(list, '');
       var entries = r.entries || [];
-      entries.forEach(function (e) {
+      each(entries, function (e) {
         var item = el('li', null, e.error ? 'failed' : (e.kind === 'abfrage' ? '' : 'setup'));
         item.appendChild(el('span', when(e.time), 'when'));
         item.appendChild(el('div', describe(e), 'what'));
@@ -427,15 +470,15 @@ const uiJS = `(function () {
     api('dirs', { path: path }, function (r) {
       browsing = r.path;
       show($('browser'), true);
-      $('browser-path').textContent = r.path || 'Laufwerke und Speicherorte';
+      setText($('browser-path'), r.path || 'Laufwerke und Speicherorte');
       disable($('browser-up'), !r.path);
       disable($('browser-pick'), !r.path);
       var list = $('browser-list');
-      list.textContent = '';
-      (r.dirs || []).forEach(function (d) {
+      setText(list, '');
+      each(r.dirs || [], function (d) {
         var item = el('li');
         var open = el('button', d.name, 'secondary');
-        open.type = 'button';
+        plainButton(open);
         open.onclick = function () { browse(d.path); };
         item.appendChild(open);
         list.appendChild(item);
@@ -452,10 +495,10 @@ const uiJS = `(function () {
     disable($('add'), true);
     api('preview', { path: $('path').value }, function (r) {
       $('path').value = r.path;
-      $('preview-path').textContent = r.path;
+      setText($('preview-path'), r.path);
       var list = $('preview-list');
-      list.textContent = '';
-      r.sources.forEach(function (s) {
+      setText(list, '');
+      each(r.sources, function (s) {
         var item = el('li');
         var text = el('div');
         text.appendChild(el('strong', s.software || 'Unbekannte Software'));
@@ -467,7 +510,7 @@ const uiJS = `(function () {
         list.appendChild(item);
       });
       show($('preview-empty'), !r.sources.length);
-      $('confirm-text').textContent = r.confirmation;
+      setText($('confirm-text'), r.confirmation);
       show($('preview'), true);
     });
   }
@@ -486,6 +529,7 @@ const uiJS = `(function () {
   }
 
   function tabKeys(event) {
+    event = event || window.event;
     var key = event.keyCode;
     var index = 0;
     for (var i = 0; i < VIEWS.length; i++) if (VIEWS[i] === view) index = i;
@@ -494,7 +538,7 @@ const uiJS = `(function () {
     else if (key === 36) index = 0;
     else if (key === 35) index = VIEWS.length - 1;
     else return;
-    if (event.preventDefault) event.preventDefault();
+    if (event.preventDefault) event.preventDefault(); else event.returnValue = false;
     select(VIEWS[index], true);
   }
 
@@ -548,7 +592,7 @@ const uiJS = `(function () {
       });
     };
     $('rescan').onclick = function () {
-      run('rescan', {}, function () { $('scan-text').textContent = 'Wird neu eingelesen …'; });
+      run('rescan', {}, function () { setText($('scan-text'), 'Wird neu eingelesen …'); });
     };
     $('log-filter').onchange = function () { logLimit = PAGE; loadLog(); };
     $('more-log').onclick = function () { logLimit += PAGE; loadLog(); };

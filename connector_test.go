@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io/ioutil"
 	"net/http"
 	"net/http/httptest"
@@ -557,5 +558,35 @@ func TestUpdateHintFromRepladoStartsOneCheck(t *testing.T) {
 	case <-started:
 		t.Fatal("ohne Hinweis wurde geprüft")
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+func TestConnectErrorIsReadable(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		err      error
+		want     string
+	}{
+		{"https://firma.replado.cloud/api/connector/v1/login", errors.New("EOF"), "Ihr Replado unter firma.replado.cloud ist gerade nicht erreichbar."},
+		{"https://replado.firma.de/api/connector/v1/login", errors.New("dial tcp: lookup replado.firma.de: no such host"), "Die Adresse replado.firma.de wurde nicht gefunden."},
+		{"http://192.168.1.20:8000/api/connector/v1/login", errors.New("dial tcp 192.168.1.20:8000: connectex: No connection could be made because the target machine actively refused it."), "Unter 192.168.1.20 antwortet kein Replado."},
+		{"https://nas.local/api/connector/v1/login", errors.New("x509: certificate signed by unknown authority"), "Das Zertifikat von nas.local wird nicht anerkannt."},
+		{"https://replado.firma.de/api/connector/v1/poll", timeoutError{}, "replado.firma.de antwortet nicht."},
+		{"https://replado.firma.de/api/connector/v1/login", errors.New("EOF"), "Keine Verbindung zu replado.firma.de."},
+	}
+	for _, c := range cases {
+		got := connectError(c.endpoint, c.err).Error()
+		if !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s / %v: %q", c.endpoint, c.err, got)
+		}
+		if strings.Contains(got, "Post") || strings.Contains(got, "/api/") {
+			t.Errorf("technische Angaben in %q", got)
+		}
 	}
 }
