@@ -316,6 +316,9 @@ func login(cl *http.Client, server, email, password, code string) (*Config, erro
 	if strings.TrimSpace(code) != "" {
 		body["code"] = strings.TrimSpace(code)
 	}
+	if old.ConnectorID != "" {
+		body["previous_id"] = old.ConnectorID
+	}
 	err = post(cl, server+"/api/connector/v1/login", "", body, &r)
 	if answeredWith(err, http.StatusUnauthorized, "zwei_faktor") {
 		return nil, errSecondFactor
@@ -341,7 +344,9 @@ func login(cl *http.Client, server, email, password, code string) (*Config, erro
 		return nil, err
 	}
 	writeStatus(func(st *Status) { st.LastContact, st.LastError, st.Rejected = "", "", false })
-	endSession(cl, old.Server, old.Secret)
+	if r.ConnectorID != old.ConnectorID {
+		endSession(cl, old.Server, old.Secret)
+	}
 	record(Entry{Kind: "anmeldung", Text: "Angemeldet bei " + server + " als " + strings.TrimSpace(email)})
 	return c, nil
 }
@@ -604,10 +609,14 @@ func (s *service) step() (*Config, time.Duration) {
 		s.failures = 0
 		return c, 0
 	}
+	signedOut := answeredWith(err, http.StatusUnauthorized, signedOutCode)
+	if signedOut {
+		pause(changeCheck)
+	}
 	if now, unread := readConfig(); unread == nil && now.Secret != c.Secret {
 		return now, 0
 	}
-	if answeredWith(err, http.StatusUnauthorized, signedOutCode) {
+	if signedOut {
 		if err = endAccess(c); err == nil {
 			return c, idlePause
 		}

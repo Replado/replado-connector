@@ -11,11 +11,18 @@ import (
 )
 
 type replado struct {
-	secret  string
-	answer  func(w http.ResponseWriter) bool
-	logouts []string
-	polls   int
-	logins  int
+	secret    string
+	answer    func(w http.ResponseWriter) bool
+	logouts   []string
+	polls     int
+	logins    int
+	continues bool
+	known     string
+	previous  []string
+}
+
+func init() {
+	pause = func(time.Duration) { time.Sleep(time.Millisecond) }
 }
 
 func (f *replado) start() *httptest.Server { return httptest.NewServer(f) }
@@ -24,9 +31,17 @@ func (f *replado) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	switch r.URL.Path {
 	case "/api/connector/v1/login":
+		var body struct {
+			PreviousID string `json:"previous_id"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		f.previous = append(f.previous, body.PreviousID)
 		f.logins++
 		f.secret = "lc_" + itoa(f.logins)
-		json.NewEncoder(w).Encode(map[string]string{"connector_id": itoa(f.logins), "secret": f.secret})
+		if !f.continues || f.known == "" || body.PreviousID != f.known {
+			f.known = itoa(f.logins)
+		}
+		json.NewEncoder(w).Encode(map[string]string{"connector_id": f.known, "secret": f.secret})
 	case "/api/connector/v1/logout":
 		f.logouts = append(f.logouts, secret)
 		w.WriteHeader(204)
@@ -164,6 +179,34 @@ func TestNewLoginReplacesTheOldAccessOnlyWhenSaved(t *testing.T) {
 	}
 }
 
+func TestNewLoginKeepsTheEntryInReplado(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{continues: true}
+	srv := fake.start()
+	defer srv.Close()
+	s := signedInService(t, srv)
+	if _, err := login(srv.Client(), srv.URL, "admin@firma.de", "richtig", ""); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := readConfig(); c.Secret != "lc_2" || c.ConnectorID != "1" || len(c.Folders) != 1 {
+		t.Fatalf("%+v", c)
+	}
+	if len(fake.logouts) != 0 {
+		t.Fatalf("der weitergeführte Eintrag wurde abgemeldet: %v", fake.logouts)
+	}
+	fake.secret = "entfernt"
+	s.step()
+	if _, err := login(srv.Client(), srv.URL, "admin@firma.de", "richtig", ""); err != nil {
+		t.Fatal(err)
+	}
+	if sent := strings.Join(fake.previous, ","); sent != ",1," {
+		t.Fatalf("bisherige Einträge gemeldet: %q", sent)
+	}
+	if c, _ := readConfig(); c.ConnectorID != "3" || len(fake.logouts) != 0 {
+		t.Fatalf("%+v, abgemeldet %v", c, fake.logouts)
+	}
+}
+
 func TestNewLoginDuringARequestLeavesNoFalseAlarm(t *testing.T) {
 	defer useAppDir(t)()
 	fake := &replado{}
@@ -192,6 +235,31 @@ func TestNewLoginDuringARequestLeavesNoFalseAlarm(t *testing.T) {
 	}
 	for _, e := range readProtocol(-1) {
 		if e.Kind == "abmeldung" || e.Text == "Anmeldung abgelehnt" {
+			t.Errorf("falscher Eintrag: %+v", e)
+		}
+	}
+}
+
+func TestLoginStillBeingSavedLeavesNoFalseAlarm(t *testing.T) {
+	defer useAppDir(t)()
+	fake := &replado{}
+	srv := fake.start()
+	defer srv.Close()
+	s := signedInService(t, srv)
+	fake.secret = "lc_neu"
+	old := pause
+	defer func() { pause = old }()
+	pause = func(time.Duration) {
+		updateConfig(func(c *Config) error { c.Secret = "lc_neu"; return nil })
+	}
+	if c, wait := s.step(); wait != 0 || c.Secret != "lc_neu" {
+		t.Errorf("neuer Zugang erst nach %v: %+v", wait, c)
+	}
+	if c, _ := readConfig(); c.Secret != "lc_neu" || c.SignedOut || c.ConnectorID == "" {
+		t.Errorf("%+v", c)
+	}
+	for _, e := range readProtocol(-1) {
+		if e.Kind == "abmeldung" {
 			t.Errorf("falscher Eintrag: %+v", e)
 		}
 	}

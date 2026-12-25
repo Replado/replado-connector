@@ -127,7 +127,7 @@ Replado speichert den Zugang nur als Hash.
 
 | Pfad | Anfrage | Antwort |
 |---|---|---|
-| `/api/connector/v1/login` | `email`, `password`, `code?`, `machine`, `os`, `arch`, `version`, `tools` | `connector_id`, `secret`, `known` |
+| `/api/connector/v1/login` | `email`, `password`, `code?`, `previous_id?`, `machine`, `os`, `arch`, `version`, `tools` | `connector_id`, `secret`, `known` |
 | `/api/connector/v1/poll` | `version`, `os`, `sources?`, `folders?` | nach höchstens 25 s: `calls`, `rescan?`, `known?` |
 | `/api/connector/v1/result` | `id`, `result` oder `error` | 204 |
 | `/api/connector/v1/update` | `version`, `target` | `allowed` |
@@ -135,6 +135,11 @@ Replado speichert den Zugang nur als Hash.
 
 `sources` und `folders` kommen nur mit, wenn sich etwas geändert hat. `known` enthält Beschreibungen bekannter Software,
 damit die KI die Tabellen versteht.
+
+Meldet sich derselbe Rechner neu an, schickt er seine bisherige `connector_id` als `previous_id` mit. Replado führt den
+Eintrag dann weiter, der alte Zugang gilt sofort nicht mehr. Feste Kundenzuordnungen, gesperrte Datenbanken und der
+Schalter für Updates bleiben so erhalten. Eine ältere Replado-Version legt stattdessen einen neuen Eintrag an. Den
+bisherigen meldet der Connector dann ab.
 
 401 mit der Kopfzeile `X-Replado-Code: connector_abgemeldet` heißt: Der Connector wurde in Replado entfernt. Nur dann
 verwirft er seinen Zugang. Jedes andere 401, etwa von einem Proxy, gilt als vorübergehende Störung: Er behält den
