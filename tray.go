@@ -35,6 +35,10 @@ func currentTrayState(c *Config, st Status, now time.Time) trayState {
 	return trayState{text: "Verbindet mit " + host + " …"}
 }
 
+func quitQuestion(a autostart) string {
+	return "Solange der Connector beendet ist, kann Replado nicht in der lokalen Software nachsehen. Fragen warten dann, bis er wieder läuft. " + a.Text + "\n\nConnector jetzt beenden?"
+}
+
 func trayTip(s trayState) string {
 	return shortened(trayAppName+"\n"+s.text, trayTipMax)
 }

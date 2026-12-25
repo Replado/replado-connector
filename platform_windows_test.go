@@ -80,6 +80,61 @@ func TestShareIsReadFromItsRoot(t *testing.T) {
 	}
 }
 
+func keepAutostart() func() {
+	before := registryValue(runKey)
+	return func() {
+		removeAutostart()
+		if len(before) == 0 {
+			return
+		}
+		line := make([]uint16, len(before)/2)
+		for i := range line {
+			line[i] = uint16(before[2*i]) | uint16(before[2*i+1])<<8
+		}
+		run("reg", "add", `HKCU\`+runKey, "/v", runValue, "/t", "REG_SZ", "/d", syscall.UTF16ToString(line), "/f")
+	}
+}
+
+func TestAutostartIsReadFromWindows(t *testing.T) {
+	defer useAppDir(t)()
+	defer keepAutostart()()
+	removeAutostart()
+	allowAutostart()
+	exe, task := installedTarget(), startsWithTask()
+	missing := func(what string) {
+		state := autostartState()
+		if startsAtSignIn(exe) || !task && (!state.Alert || !state.Repair || state.Steps[0] != installCommand()) {
+			t.Errorf("%s: %+v", what, state)
+		}
+	}
+	works := func(what string) {
+		if state := autostartState(); !startsAtSignIn(exe) || state.Alert || state.Text != "Der Connector startet, sobald Sie sich an Windows anmelden." {
+			t.Errorf("%s: %+v", what, state)
+		}
+	}
+	missing("ohne Eintrag")
+	if err := setAutostart(`C:\Alt\replado-connector.exe`); err != nil {
+		t.Fatal(err)
+	}
+	missing("Eintrag für ein anderes Programm")
+	if err := setAutostart(exe); err != nil {
+		t.Fatal(err)
+	}
+	works("eingerichtet")
+	for value, off := range map[string]bool{"020000000000000000000000": false, "030000001122334455667788": true, "060000000000000000000000": false, "070000001122334455667788": true} {
+		if err := run("reg", "add", `HKCU\`+approvedKey, "/v", runValue, "/t", "REG_BINARY", "/d", value, "/f"); err != nil {
+			t.Fatal(err)
+		}
+		if off {
+			missing("abgeschaltet mit " + value)
+		} else {
+			works("eingeschaltet mit " + value)
+		}
+	}
+	allowAutostart()
+	works("wieder erlaubt")
+}
+
 func openAlone(path string) (syscall.Handle, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {

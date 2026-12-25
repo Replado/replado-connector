@@ -33,6 +33,7 @@ type uiServer struct {
 	lastPing time.Time
 	client   *http.Client
 	install  func() error
+	repair   func() error
 }
 
 func newToken() string {
@@ -245,6 +246,11 @@ func (u *uiServer) handle(action string, body []byte) (interface{}, error) {
 			return nil, err
 		}
 		return u.state(), nil
+	case "autostart":
+		if err := u.repair(); err != nil {
+			return nil, errf("Der automatische Start ließ sich nicht einrichten: %v", err)
+		}
+		return u.state(), nil
 	case "log":
 		limit := req.Limit
 		if limit <= 0 || limit > 1000 {
@@ -375,7 +381,7 @@ func runUI(open bool, install func() error) error {
 	if err != nil {
 		return err
 	}
-	u := &uiServer{key: newToken(), origin: "http://" + ln.Addr().String(), client: httpClient(60 * time.Second), install: install}
+	u := &uiServer{key: newToken(), origin: "http://" + ln.Addr().String(), client: httpClient(60 * time.Second), install: install, repair: enableAutostart}
 	if err := refreshService(loadConfig(), install); err != nil {
 		fmt.Println("Hintergrunddienst: " + err.Error())
 	}

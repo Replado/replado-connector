@@ -9,11 +9,35 @@ import (
 )
 
 type autostart struct {
-	Text  string   `json:"text"`
-	Alert bool     `json:"alert"`
-	More  string   `json:"more,omitempty"`
-	Steps []string `json:"steps,omitempty"`
-	Hint  string   `json:"hint,omitempty"`
+	Text   string   `json:"text"`
+	Alert  bool     `json:"alert"`
+	Repair bool     `json:"repair,omitempty"`
+	More   string   `json:"more,omitempty"`
+	Steps  []string `json:"steps,omitempty"`
+	Hint   string   `json:"hint,omitempty"`
+}
+
+func installCommand() string {
+	program := installedTarget()
+	if self, err := os.Executable(); err == nil && !fileExists(program) {
+		program = self
+	}
+	return quoted(program) + " install"
+}
+
+func noAutostart() autostart {
+	return autostart{
+		Text:   "Der Connector startet zurzeit nicht von selbst. Nach einem Neustart des Rechners bleibt er aus.",
+		Alert:  true,
+		Repair: true,
+		More:   "Mit diesem Befehl richten Sie den automatischen Start ein",
+		Steps:  []string{installCommand()},
+	}
+}
+
+func enableAutostart() error {
+	allowAutostart()
+	return ensureInstalled()
 }
 
 func (a autostart) print(out io.Writer, detailed bool) {

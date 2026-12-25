@@ -53,11 +53,11 @@ var setupKinds = map[string]bool{"ordner": true, "anmeldung": true, "abmeldung":
 func protocolFilter(name string) func(Entry) bool {
 	switch name {
 	case "abfragen":
-		return func(e Entry) bool { return e.Kind == "abfrage" && e.Error == "" }
+		return func(e Entry) bool { return e.Kind == "abfrage" }
 	case "fehler":
 		return func(e Entry) bool { return e.Error != "" }
 	case "einrichtung":
-		return func(e Entry) bool { return setupKinds[e.Kind] && e.Error == "" }
+		return func(e Entry) bool { return setupKinds[e.Kind] }
 	}
 	return func(Entry) bool { return true }
 }

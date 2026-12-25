@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -29,7 +30,9 @@ func fillProtocol() {
 func TestProtocolFilterSortsEntries(t *testing.T) {
 	defer useAppDir(t)()
 	fillProtocol()
-	cases := map[string]int{"": 33, "abfragen": 30, "fehler": 1, "einrichtung": 2, "unbekannt": 33}
+	record(Entry{Kind: "abfrage", Tool: "search", Rows: 3, Error: "Tabelle ALT: die Datei ist beschädigt"})
+	record(Entry{Kind: "einlesen", Text: "1 Datenbank in 2 Ordnern", Error: "Nicht lesbar: /daten"})
+	cases := map[string]int{"": 35, "abfragen": 32, "fehler": 3, "einrichtung": 3, "unbekannt": 35}
 	for filter, want := range cases {
 		got, more := readProtocolPage(filter, 100)
 		if len(got) != want || more {
@@ -37,8 +40,8 @@ func TestProtocolFilterSortsEntries(t *testing.T) {
 		}
 	}
 	errors, _ := readProtocolPage("fehler", 10)
-	if errors[0].Error != "Tabelle gesperrt" {
-		t.Errorf("Fehlerfilter liefert %+v", errors[0])
+	if errors[2].Error != "Tabelle gesperrt" {
+		t.Errorf("Fehlerfilter liefert %+v", errors)
 	}
 }
 
@@ -49,11 +52,11 @@ func TestProtocolPageNewestFirstWithMore(t *testing.T) {
 	if len(page) != 25 || !more {
 		t.Fatalf("Seite: %d Einträge, mehr=%v", len(page), more)
 	}
-	if page[0].Table != "Kunden29" {
-		t.Errorf("Neuester Eintrag zuerst erwartet, bekam %q", page[0].Table)
+	if page[0].Table != "Artikel" || page[1].Table != "Kunden29" {
+		t.Errorf("Neuester Eintrag zuerst erwartet, bekam %q und %q", page[0].Table, page[1].Table)
 	}
-	rest, more := readProtocolPage("abfragen", 30)
-	if len(rest) != 30 || more {
+	rest, more := readProtocolPage("abfragen", 31)
+	if len(rest) != 31 || more {
 		t.Errorf("Zweite Seite: %d Einträge, mehr=%v", len(rest), more)
 	}
 }
@@ -189,6 +192,43 @@ func TestPageSaysHowToOpenItAgain(t *testing.T) {
 	}
 	if strings.Contains(uiJS+uiHTML, "Symbol neben der Uhr") {
 		t.Error("die Seite nennt das Symbol auf jedem System")
+	}
+}
+
+func TestMissingAutostartCanBeSetUpFromThePage(t *testing.T) {
+	defer useAppDir(t)()
+	signedInConfig(t)
+	calls := 0
+	u := &uiServer{session: newToken(), origin: "http://127.0.0.1:1234", repair: func() error { calls++; return nil }}
+	if rec := callUI(u, "/api/autostart", nil); rec.Code != http.StatusOK || calls != 1 || !strings.Contains(rec.Body.String(), `"autostart":{`) {
+		t.Errorf("%d nach %d Aufrufen: %s", rec.Code, calls, rec.Body.String())
+	}
+	u.repair = func() error { return errf("kein Platz") }
+	if rec := callUI(u, "/api/autostart", nil); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "ließ sich nicht einrichten: kein Platz") {
+		t.Errorf("%d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestInstallCommandNamesAProgramThatExists(t *testing.T) {
+	defer useAppDir(t)()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command := installCommand(); command != quoted(self)+" install" {
+		t.Errorf("vor der Installation: %s", command)
+	}
+	writeFile(t, installedTarget(), []byte("programm"))
+	if command := installCommand(); command != quoted(installedTarget())+" install" {
+		t.Errorf("nach der Installation: %s", command)
+	}
+}
+
+func TestQuitQuestionTellsWhetherTheConnectorComesBack(t *testing.T) {
+	for _, a := range []autostart{{Text: "Der Connector startet, sobald Sie sich an Windows anmelden."}, noAutostart()} {
+		if q := quitQuestion(a); !strings.Contains(q, a.Text) || !strings.HasSuffix(q, "\n\nConnector jetzt beenden?") {
+			t.Errorf("%q", q)
+		}
 	}
 }
 

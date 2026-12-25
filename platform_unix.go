@@ -166,7 +166,7 @@ func openBrowser(url string) error {
 }
 
 func reopenInstalled() string {
-	return "im Terminal mit diesem Befehl: " + shellQuoted(installedTarget())
+	return "im Terminal mit diesem Befehl: " + quoted(installedTarget())
 }
 
 func fromOtherUser(client, server string) bool {
@@ -212,7 +212,7 @@ func systemdUnitPath() string {
 	if base == "" {
 		base = filepath.Join(homeDir(), ".config")
 	}
-	return filepath.Join(base, "systemd", "user", "replado-connector.service")
+	return filepath.Join(base, "systemd", "user", systemdUnitName)
 }
 
 func desktopAutostartPath() string {
@@ -247,6 +247,10 @@ func systemdUnit(exe string) string {
 	return "[Unit]\nDescription=Replado Connector\nAfter=network-online.target\n\n[Service]\nExecStart=\"" + exe + "\" serve\nRestart=on-failure\nRestartSec=30\nNoNewPrivileges=true\n\n[Install]\nWantedBy=default.target\n"
 }
 
+func desktopEntry(exe string) string {
+	return "[Desktop Entry]\nType=Application\nName=Replado Connector\nExec=\"" + exe + "\" serve\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+}
+
 func hasSystemdUser() bool {
 	return exec.Command("systemctl", "--user", "show-environment").Run() == nil
 }
@@ -273,7 +277,7 @@ func setAutostart(exe string) error {
 func setLinuxAutostart(exe string) error {
 	systemd := hasSystemdUser()
 	if !systemd && hasScreen() {
-		return writeEntry(desktopAutostartPath(), "[Desktop Entry]\nType=Application\nName=Replado Connector\nExec=\""+exe+"\" serve\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+		return writeEntry(desktopAutostartPath(), desktopEntry(exe))
 	}
 	if !systemd {
 		setCron(cronLine(exe))
@@ -286,7 +290,7 @@ func setLinuxAutostart(exe string) error {
 	if !hasScreen() {
 		exec.Command("loginctl", "enable-linger", userID(), "--no-ask-password").Run()
 	}
-	return exec.Command("systemctl", "--user", "enable", "--now", "replado-connector.service").Run()
+	return exec.Command("systemctl", "--user", "enable", "--now", systemdUnitName).Run()
 }
 
 func removeAutostart() {
@@ -300,7 +304,7 @@ func removeAutostart() {
 
 func removeLinuxAutostart() {
 	if fileExists(systemdUnitPath()) {
-		exec.Command("systemctl", "--user", "disable", "--now", "replado-connector.service").Run()
+		exec.Command("systemctl", "--user", "disable", "--now", systemdUnitName).Run()
 		os.Remove(systemdUnitPath())
 		exec.Command("systemctl", "--user", "daemon-reload").Run()
 	}
@@ -317,13 +321,39 @@ func lingers() bool {
 
 func autostartState() autostart {
 	if runtime.GOOS == "darwin" {
-		return autostart{Text: "Der Connector startet, sobald Sie sich an diesem Mac anmelden."}
+		return macAutostartState(installedTarget())
 	}
 	return linuxAutostartState(installedTarget())
 }
 
+func macAutostartState(exe string) autostart {
+	if !fileContains(launchAgentPath(), "<string>"+xmlEscape(exe)+"</string><string>serve</string>") || launchAgentDisabled() {
+		return noAutostart()
+	}
+	return autostart{Text: "Der Connector startet, sobald Sie sich an diesem Mac anmelden."}
+}
+
+func launchAgentDisabled() bool {
+	out, _ := exec.Command("launchctl", "print-disabled", "gui/"+userID()).Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if state := strings.Split(line, "=>"); len(state) == 2 && strings.Contains(state[0], `"`+launchLabel+`"`) {
+			value := strings.TrimSpace(state[1])
+			return value == "true" || value == "disabled"
+		}
+	}
+	return false
+}
+
+func allowAutostart() {
+	if runtime.GOOS == "darwin" {
+		exec.Command("launchctl", "enable", "gui/"+userID()+"/"+launchLabel).Run()
+		return
+	}
+	exec.Command("systemctl", "--user", "unmask", systemdUnitName).Run()
+}
+
 func linuxAutostartState(exe string) autostart {
-	unit := fileExists(systemdUnitPath())
+	unit := unitStarts(exe)
 	switch {
 	case unit && lingers(), !unit && cronStarts(exe):
 		return autostart{Text: "Der Connector startet mit dem Rechner, auch wenn niemand angemeldet ist."}
@@ -334,21 +364,42 @@ func linuxAutostartState(exe string) autostart {
 			More:  "Damit er immer läuft, geben Sie einmal diesen Befehl ein",
 			Steps: []string{"sudo loginctl enable-linger " + nonEmpty(os.Getenv("USER"), userID())},
 		}
-	case fileExists(desktopAutostartPath()):
+	case desktopEntryStarts(exe):
 		return autostart{Text: "Der Connector startet, sobald Sie sich an diesem Rechner anmelden."}
+	case hasSystemdUser() || hasScreen() || cronUsable():
+		return noAutostart()
 	}
 	return autostart{
 		Text:  "Nach einem Neustart des Rechners startet der Connector nicht von selbst.",
 		Alert: true,
 		More:  "Bitte richten Sie ein, dass beim Hochfahren dieser Befehl läuft",
-		Steps: []string{shellQuoted(exe) + " serve"},
+		Steps: []string{quoted(exe) + " serve"},
 	}
 }
 
-func shellQuoted(s string) string { return "'" + strings.Replace(s, "'", `'\''`, -1) + "'" }
+func fileContains(path, text string) bool {
+	b, err := ioutil.ReadFile(path)
+	return err == nil && strings.Contains(string(b), text)
+}
+
+func unitStarts(exe string) bool {
+	if !fileContains(systemdUnitPath(), "ExecStart=\""+exe+"\" serve\n") {
+		return false
+	}
+	out, _ := exec.Command("systemctl", "--user", "is-enabled", systemdUnitName).Output()
+	state := strings.TrimSpace(string(out))
+	return state != "disabled" && state != "masked"
+}
+
+func desktopEntryStarts(exe string) bool {
+	path := desktopAutostartPath()
+	return fileContains(path, "Exec=\""+exe+"\" serve\n") && !fileContains(path, "Hidden=true") && !fileContains(path, "X-GNOME-Autostart-enabled=false")
+}
+
+func quoted(s string) string { return "'" + strings.Replace(s, "'", `'\''`, -1) + "'" }
 
 func cronLine(exe string) string {
-	return "@reboot " + strings.Replace(shellQuoted(exe), "%", `\%`, -1) + " serve"
+	return "@reboot " + strings.Replace(quoted(exe), "%", `\%`, -1) + " serve"
 }
 
 func readCron() ([]string, error) {
@@ -395,6 +446,11 @@ func cronStarts(exe string) bool {
 		}
 	}
 	return false
+}
+
+func cronUsable() bool {
+	_, err := readCron()
+	return err == nil && cronRuns()
 }
 
 func cronRuns() bool {

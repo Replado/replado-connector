@@ -31,7 +31,9 @@ var (
 )
 
 const (
-	runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+	runKey      = `Software\Microsoft\Windows\CurrentVersion\Run`
+	approvedKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
+	runValue    = "ReplaDoConnector"
 
 	longestPath          = 1024
 	fileNameOpened       = 0x8
@@ -266,20 +268,62 @@ func run(name string, args ...string) error {
 }
 
 func setAutostart(exe string) error {
-	return run("reg", "add", runKey, "/v", "ReplaDoConnector", "/t", "REG_SZ", "/d", `"`+exe+`" serve`, "/f")
+	return run("reg", "add", `HKCU\`+runKey, "/v", runValue, "/t", "REG_SZ", "/d", runCommandLine(exe), "/f")
 }
 
-func removeAutostart() { run("reg", "delete", runKey, "/v", "ReplaDoConnector", "/f") }
+func removeAutostart() { run("reg", "delete", `HKCU\`+runKey, "/v", runValue, "/f") }
+
+func allowAutostart() { run("reg", "delete", `HKCU\`+approvedKey, "/v", runValue, "/f") }
+
+func quoted(path string) string { return `"` + path + `"` }
+
+func runCommandLine(exe string) string { return quoted(exe) + " serve" }
+
+func registryValue(key string) []byte {
+	path, _ := syscall.UTF16PtrFromString(key)
+	name, _ := syscall.UTF16PtrFromString(runValue)
+	var h syscall.Handle
+	if syscall.RegOpenKeyEx(syscall.HKEY_CURRENT_USER, path, 0, syscall.KEY_READ, &h) != nil {
+		return nil
+	}
+	defer syscall.RegCloseKey(h)
+	value := make([]byte, 2*longestPath)
+	length := uint32(len(value))
+	if syscall.RegQueryValueEx(h, name, nil, nil, &value[0], &length) != nil {
+		return nil
+	}
+	return value[:length]
+}
+
+func startsAtSignIn(exe string) bool {
+	entry := registryValue(runKey)
+	line := make([]uint16, len(entry)/2)
+	for i := range line {
+		line[i] = uint16(entry[2*i]) | uint16(entry[2*i+1])<<8
+	}
+	approved := registryValue(approvedKey)
+	switchedOff := len(approved) > 0 && approved[0]&1 != 0
+	return strings.EqualFold(syscall.UTF16ToString(line), runCommandLine(exe)) && !switchedOff
+}
+
+func startsWithTask() bool { return run("schtasks", "/query", "/tn", trayAppName) == nil }
 
 func autostartState() autostart {
+	exe := installedTarget()
+	if !startsAtSignIn(exe) {
+		if startsWithTask() {
+			return autostart{Text: "Der Connector startet über die Windows-Aufgabe „" + trayAppName + "“."}
+		}
+		return noAutostart()
+	}
 	return autostart{
 		Text: "Der Connector startet, sobald Sie sich an Windows anmelden.",
 		More: "Ohne Anmeldung starten, etwa auf einem Server",
 		Steps: []string{
 			"Öffnen Sie in Windows die „Aufgabenplanung“ und klicken Sie rechts auf „Aufgabe erstellen“.",
-			"Allgemein: Name „Replado Connector“ eintragen und „Unabhängig von der Benutzeranmeldung ausführen“ wählen. Das Benutzerkonto bleibt, wie es ist.",
+			"Allgemein: Name „" + trayAppName + "“ eintragen und „Unabhängig von der Benutzeranmeldung ausführen“ wählen. Das Benutzerkonto bleibt, wie es ist.",
 			"Trigger: „Neu“ und dann „Beim Start“ wählen.",
-			"Aktionen: „Neu“, als Programm " + installedTarget() + " und als Argument serve eintragen.",
+			"Aktionen: „Neu“, als Programm " + exe + " und als Argument serve eintragen.",
 			"Einstellungen: den Haken entfernen, der die Aufgabe nach 3 Tagen beendet.",
 			"Mit OK speichern und Ihr Windows-Kennwort eingeben.",
 		},

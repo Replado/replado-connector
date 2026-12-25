@@ -63,6 +63,7 @@ const uiHTML = `<!doctype html>
     <div class="card">
       <h2>Automatischer Start</h2>
       <p id="autostart-text"></p>
+      <button type="button" id="autostart-repair" hidden>Automatischen Start einrichten</button>
       <button type="button" id="autostart-more" class="link" aria-expanded="false" aria-controls="autostart-steps" hidden></button>
       <p id="autostart-intro" hidden></p>
       <ol id="autostart-steps" hidden></ol>
@@ -409,10 +410,11 @@ const uiJS = `(function () {
   }
 
   function showAutostart(a) {
-    var steps = a.steps || [];
+    var steps = a.repair ? [] : (a.steps || []);
     var open = steps.length > 0 && (a.alert || stepsOpen);
     setText($('autostart-text'), a.text);
     $('autostart-text').className = a.alert ? 'alert' : '';
+    show($('autostart-repair'), !!a.repair);
     show($('autostart-more'), steps.length > 0 && !a.alert);
     setText($('autostart-more'), a.more);
     $('autostart-more').setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -646,6 +648,7 @@ const uiJS = `(function () {
     $('logout').onclick = function () { run('logout'); };
     $('relogin').onclick = function () { askLogin(true); };
     $('cancel-login').onclick = function () { askLogin(false); };
+    $('autostart-repair').onclick = function () { run('autostart'); };
     $('autostart-more').onclick = function () { stepsOpen = !stepsOpen; showAutostart(state.autostart); };
     $('first-folder-button').onclick = openAdd;
     $('open-add').onclick = openAdd;

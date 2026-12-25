@@ -120,6 +120,93 @@ func TestRootLeavesEverythingToTheOwnerOfTheFolder(t *testing.T) {
 	}
 }
 
+func offersToStartByItself(state autostart) bool {
+	return state.Alert && state.Repair && strings.Contains(state.Text, "startet zurzeit nicht von selbst") && len(state.Steps) == 1 && state.Steps[0] == installCommand()
+}
+
+func TestMacAutostartIsReallyChecked(t *testing.T) {
+	f, restore := newFakeLinux(t, true, map[string]string{"launchctl": `cat "$DIR/abgeschaltet" 2>/dev/null`})
+	defer restore()
+	if state := macAutostartState(program); !offersToStartByItself(state) {
+		t.Errorf("ohne Eintrag: %+v", state)
+	}
+	if err := writeEntry(launchAgentPath(), launchAgent("/tmp/altes/replado-connector")); err != nil {
+		t.Fatal(err)
+	}
+	if state := macAutostartState(program); !offersToStartByItself(state) {
+		t.Errorf("Eintrag für ein anderes Programm: %+v", state)
+	}
+	if err := writeEntry(launchAgentPath(), launchAgent(program)); err != nil {
+		t.Fatal(err)
+	}
+	for list, off := range map[string]bool{
+		"": false,
+		"\t\"com.replado.connector\" => disabled\n":                                          true,
+		"\t\"com.replado.connector\" => true\n":                                              true,
+		"\t\"com.replado.connector\" => enabled\n":                                           false,
+		"\t\"com.replado.connector\" => false\n":                                             false,
+		"\t\"com.example.other\" => disabled\n\t\"com.replado.connector\" => enabled\n\t}\n": false,
+	} {
+		writeFile(t, f.path("abgeschaltet"), []byte("disabled services = {\n"+list))
+		if state := macAutostartState(program); state.Alert != off || off && !offersToStartByItself(state) {
+			t.Errorf("%q: %+v", list, state)
+		}
+	}
+	if calls := f.read("aufrufe"); !strings.Contains(calls, "launchctl print-disabled gui/"+userID()+"\n") {
+		t.Errorf("Aufrufe: %s", calls)
+	}
+}
+
+func TestSwitchedOffAutostartIsReported(t *testing.T) {
+	f, restore := newFakeLinux(t, true, map[string]string{"systemctl": `if [ "$2" = is-enabled ]; then cat "$DIR/zustand"; fi`, "loginctl": fakeLinger, "crontab": fakeCrontab})
+	defer restore()
+	if state := linuxAutostartState(program); !offersToStartByItself(state) {
+		t.Errorf("nie eingerichtet: %+v", state)
+	}
+	if err := setLinuxAutostart(program); err != nil {
+		t.Fatal(err)
+	}
+	for value, off := range map[string]bool{"enabled": false, "disabled": true, "masked": true, "": false} {
+		writeFile(t, f.path("zustand"), []byte(value+"\n"))
+		if state := linuxAutostartState(program); offersToStartByItself(state) != off {
+			t.Errorf("Dienst %q: %+v", value, state)
+		}
+	}
+}
+
+func TestSwitchedOffDesktopEntryIsReported(t *testing.T) {
+	_, restore := newFakeLinux(t, true, map[string]string{"systemctl": noSystemd, "crontab": fakeCrontab})
+	defer restore()
+	entry := desktopEntry(program)
+	for content, off := range map[string]bool{
+		entry:                   false,
+		entry + "Hidden=true\n": true,
+		strings.Replace(entry, "enabled=true", "enabled=false", 1): true,
+		desktopEntry("/tmp/altes/replado-connector"):               true,
+	} {
+		if err := writeEntry(desktopAutostartPath(), content); err != nil {
+			t.Fatal(err)
+		}
+		if state := linuxAutostartState(program); offersToStartByItself(state) != off {
+			t.Errorf("%q: %+v", content, state)
+		}
+	}
+}
+
+func TestStatusNamesTheCommandForTheAutomaticStart(t *testing.T) {
+	defer useAppDir(t)()
+	_, restore := newFakeLinux(t, true, map[string]string{"systemctl": noSystemd, "launchctl": "exit 0", "crontab": fakeCrontab})
+	defer restore()
+	signedInConfig(t, "/daten")
+	var out strings.Builder
+	if err := runCommand([]string{"status"}, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "startet zurzeit nicht von selbst") || !strings.Contains(out.String(), "\n  "+installCommand()+"\n") {
+		t.Errorf("%s", out.String())
+	}
+}
+
 func TestOtherUsersCannotOpenThePage(t *testing.T) {
 	old, caller := processDir, os.Getenv("SUDO_UID")
 	processDir = tempDir(t)

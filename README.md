@@ -53,6 +53,7 @@ Nach der Anmeldung richtet sich der Connector als Hintergrunddienst des Benutzer
 | Linux ohne Bildschirm | `~/.config/replado-connector` | mit dem Rechner, auch ohne Anmeldung (systemd mit `enable-linger`, sonst cron `@reboot`) |
 
 Ob und wann er startet, steht auf der Einrichtungsseite unter „Automatischer Start“ und in `replado-connector status`.
+Fehlt der Eintrag oder ist er abgeschaltet, sagt der Connector das und richtet ihn auf Knopfdruck neu ein.
 Öffnet jemand später noch einmal eine ältere heruntergeladene Datei (ab 0.6.0), bleibt die neuere installierte Fassung.
 
 Unter Windows zeigt ein Symbol neben der Uhr, ob der Connector mit Replado verbunden ist (farbig) oder nicht (grau).

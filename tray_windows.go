@@ -48,36 +48,35 @@ var (
 )
 
 const (
-	nimAdd           = 0
-	nimModify        = 1
-	nimDelete        = 2
-	nifMessage       = 0x1
-	nifIcon          = 0x2
-	nifTip           = 0x4
-	wmNull           = 0x0
-	wmTimer          = 0x113
-	wmApp            = 0x8000
-	wmTray           = wmApp + 1
-	wmLButtonUp      = 0x202
-	wmLButtonDblClk  = 0x203
-	wmRButtonUp      = 0x205
-	wmContextMenu    = 0x7B
-	mfString         = 0x0
-	mfGrayed         = 0x1
-	mfSeparator      = 0x800
-	tpmRightButton   = 0x2
-	tpmNoNotify      = 0x80
-	tpmReturnCmd     = 0x100
-	smCxSmIcon       = 49
-	mbYesNo          = 0x4
-	mbIconQuestion   = 0x20
-	idYes            = 6
-	menuOpen         = 1
-	menuQuit         = 2
-	trayTimerID      = 1
-	trayTimerMS      = 5000
-	iconResVersion   = 0x00030000
-	trayQuitQuestion = "Solange der Connector beendet ist, kann Replado nicht in der lokalen Software nachsehen. Fragen warten dann, bis er wieder läuft. Er startet beim nächsten Anmelden an Windows von selbst.\n\nConnector jetzt beenden?"
+	nimAdd          = 0
+	nimModify       = 1
+	nimDelete       = 2
+	nifMessage      = 0x1
+	nifIcon         = 0x2
+	nifTip          = 0x4
+	wmNull          = 0x0
+	wmTimer         = 0x113
+	wmApp           = 0x8000
+	wmTray          = wmApp + 1
+	wmLButtonUp     = 0x202
+	wmLButtonDblClk = 0x203
+	wmRButtonUp     = 0x205
+	wmContextMenu   = 0x7B
+	mfString        = 0x0
+	mfGrayed        = 0x1
+	mfSeparator     = 0x800
+	tpmRightButton  = 0x2
+	tpmNoNotify     = 0x80
+	tpmReturnCmd    = 0x100
+	smCxSmIcon      = 49
+	mbYesNo         = 0x4
+	mbIconQuestion  = 0x20
+	idYes           = 6
+	menuOpen        = 1
+	menuQuit        = 2
+	trayTimerID     = 1
+	trayTimerMS     = 5000
+	iconResVersion  = 0x00030000
 )
 
 type wndClassEx struct {
@@ -266,7 +265,7 @@ func showTrayMenu(hwnd uintptr) {
 
 func confirmQuit() bool {
 	t, _ := syscall.UTF16PtrFromString(trayAppName)
-	m, _ := syscall.UTF16PtrFromString(trayQuitQuestion)
+	m, _ := syscall.UTF16PtrFromString(quitQuestion(autostartState()))
 	r, _, _ := procMessageBoxConfirm.Call(trayWindow, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), mbYesNo|mbIconQuestion)
 	return r == idYes
 }
