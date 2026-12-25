@@ -198,7 +198,7 @@ Funktionen neuer als Go 1.10 bitte nicht verwenden.
 |---|---|---|
 | Windows Vista | Go 1.10 | letzte Fassung für Vista |
 | Windows 7 bis 11, macOS | Go 1.20 | letzte Fassung für Windows 7 und 8 und für macOS 10.13 |
-| Linux | aktuelles Go | bekommt weiter Sicherheitsupdates |
+| Linux | aktuelles Go | bekommt weiter Sicherheitsupdates, mit allen Schutzgrenzen dieser Fassung (`godebug.go`) |
 
 Die genauen Fassungen stehen oben im `Makefile` und in `.github/workflows/tests.yml`. GitHub prüft damit jeden Push und
 zusätzlich unter Windows.
@@ -210,7 +210,9 @@ make all         # Tests und alle Pakete nach dist/
 make release     # test-alt und all, dazu update.json und Signatur (Schlüssel in ~/.replado/connector-update-key.pem)
 ```
 
-`make release` bricht ab, solange nicht alles committet ist.
+`make release` bricht ab, solange nicht alles committet ist. Es prüft, baut und signiert in einem frischen Klon des
+letzten Commits und kopiert erst das fertige Ergebnis nach `dist/`. Was sich währenddessen im Ordner ändert, kommt nicht
+mit hinein. `make sign` allein signiert nichts.
 
 Zu einem Release gehören alle Dateien aus `dist/`, auch `update.json` und `update.json.sig`.
 
