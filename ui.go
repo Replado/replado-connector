@@ -6,13 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"io/ioutil"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -26,7 +26,8 @@ const (
 )
 
 type uiServer struct {
-	token    string
+	key      string
+	session  string
 	origin   string
 	mu       sync.Mutex
 	lastPing time.Time
@@ -40,6 +41,39 @@ func newToken() string {
 		panic(err)
 	}
 	return hex.EncodeToString(b)
+}
+
+func sameSecret(given, want string) bool {
+	return want != "" && subtle.ConstantTimeCompare([]byte(given), []byte(want)) == 1
+}
+
+func (u *uiServer) redeem(key string) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !sameSecret(key, u.key) {
+		return ""
+	}
+	u.key, u.session = "", newToken()
+	return u.session
+}
+
+func (u *uiServer) cookieName() string {
+	return "replado-" + u.origin[strings.LastIndex(u.origin, ":")+1:]
+}
+
+func (u *uiServer) signedIn(r *http.Request) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	cookie, err := r.Cookie(u.cookieName())
+	return err == nil && sameSecret(cookie.Value, u.session)
+}
+
+func (u *uiServer) enter(w http.ResponseWriter, key string) {
+	if session := u.redeem(key); session != "" {
+		w.Header().Set("Set-Cookie", u.cookieName()+"="+session+"; Path=/; HttpOnly; SameSite=Strict")
+	}
+	w.Header().Set("Location", u.origin+"/")
+	w.WriteHeader(http.StatusFound)
 }
 
 func (u *uiServer) touch() {
@@ -74,10 +108,18 @@ func (u *uiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Falscher Ursprung", http.StatusForbidden)
 		return
 	}
+	if fromOtherUser(r.RemoteAddr, r.Host) {
+		http.Error(w, "Diese Seite gehört einem anderen Benutzer dieses Rechners. Bitte öffnen Sie den Replado Connector mit Ihrem eigenen Benutzer.", http.StatusForbidden)
+		return
+	}
 	switch r.URL.Path {
 	case "/":
+		if key := r.URL.Query().Get("t"); key != "" {
+			u.enter(w, key)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, uiHTML)
+		io.WriteString(w, strings.Replace(uiHTML, "REOPEN", html.EscapeString(reopenHint()), 1))
 		return
 	case "/app.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
@@ -95,8 +137,7 @@ func (u *uiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	given := r.Header.Get("X-Replado-Token")
-	if len(given) != len(u.token) || subtle.ConstantTimeCompare([]byte(given), []byte(u.token)) != 1 {
+	if !u.signedIn(r) {
 		http.Error(w, "Nicht berechtigt", http.StatusUnauthorized)
 		return
 	}
@@ -240,17 +281,26 @@ func (u *uiServer) state() map[string]interface{} {
 		"version":      running,
 		"outdated":     running != version,
 		"downloaded":   !installedHere(),
+		"installed":    fileExists(installedTarget()),
 		"os":           osVersion(),
 		"server":       c.Server,
 		"account":      c.Account,
 		"connected":    c.Secret != "",
 		"notice":       signInNotice(c, err),
 		"autostart":    autostartState(),
+		"reopen":       reopenHint(),
 		"folders":      folders,
 		"status":       st,
 		"rescan_at":    c.RescanAt,
 		"confirmation": confirmationText,
 	}
+}
+
+func reopenHint() string {
+	if !fileExists(installedTarget()) {
+		return "mit der heruntergeladenen Datei"
+	}
+	return reopenInstalled()
 }
 
 func previewScan(path string) []*Source {
@@ -325,16 +375,13 @@ func runUI(open bool, install func() error) error {
 	if err != nil {
 		return err
 	}
-	u := &uiServer{token: newToken(), origin: "http://" + ln.Addr().String(), client: httpClient(60 * time.Second), install: install}
+	u := &uiServer{key: newToken(), origin: "http://" + ln.Addr().String(), client: httpClient(60 * time.Second), install: install}
 	if err := refreshService(loadConfig(), install); err != nil {
 		fmt.Println("Hintergrunddienst: " + err.Error())
 	}
 	u.touch()
 	srv := &http.Server{Handler: u, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second}
-	address := u.origin + "/#" + u.token
-	if runtime.GOOS == "windows" {
-		address = u.origin + "/?t=" + u.token
-	}
+	address := u.origin + "/?t=" + u.key
 	go func() {
 		for range time.Tick(30 * time.Second) {
 			if u.idle() {
@@ -344,9 +391,11 @@ func runUI(open bool, install func() error) error {
 		}
 	}()
 	if open {
-		if err := openBrowser(address); err != nil {
-			go showMessage("Replado Connector", "Bitte diese Adresse im Browser öffnen:\n\n"+address)
-		}
+		go func() {
+			if err := openBrowser(address); err != nil {
+				showMessage("Replado Connector", "Bitte diese Adresse im Browser öffnen:\n\n"+address)
+			}
+		}()
 	}
 	fmt.Println("Einstellungen: " + address)
 	err = srv.Serve(ln)

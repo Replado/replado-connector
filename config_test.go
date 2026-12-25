@@ -53,7 +53,7 @@ func TestUnreadableConfigIsNeverOverwritten(t *testing.T) {
 	if st, err := os.Stat(configPath()); err != nil || !st.IsDir() {
 		t.Error("die nicht lesbaren Einstellungen wurden ersetzt")
 	}
-	u := &uiServer{token: newToken(), origin: "http://127.0.0.1:1234"}
+	u := &uiServer{session: newToken(), origin: "http://127.0.0.1:1234"}
 	if rec := callUI(u, "/api/state", nil); rec.Code != 400 || !strings.Contains(rec.Body.String(), "lassen sich gerade nicht lesen") {
 		t.Errorf("Einstellungsseite: %d %s", rec.Code, rec.Body.String())
 	}

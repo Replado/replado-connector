@@ -314,14 +314,14 @@ func TestSettingsShowTheVersionOfTheUpdatedService(t *testing.T) {
 func TestSettingsSayTheDownloadIsNoLongerNeeded(t *testing.T) {
 	defer useAppDir(t)()
 	u := &uiServer{}
-	if u.state()["downloaded"] != true {
-		t.Fatal("Programm außerhalb des Installationsordners muss als Download gelten")
+	if s := u.state(); s["downloaded"] != true || s["installed"] != false {
+		t.Fatalf("Programm außerhalb des Installationsordners muss als Download gelten: %v %v", s["downloaded"], s["installed"])
 	}
 	old := installedTarget
 	defer func() { installedTarget = old }()
 	self, _ := os.Executable()
 	installedTarget = func() string { return self }
-	if u.state()["downloaded"] != false {
-		t.Fatal("installierte Kopie darf nicht als Download gelten")
+	if s := u.state(); s["downloaded"] != false || s["installed"] != true {
+		t.Fatalf("installierte Kopie darf nicht als Download gelten: %v %v", s["downloaded"], s["installed"])
 	}
 }

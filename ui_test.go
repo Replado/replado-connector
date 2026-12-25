@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"html"
+	"io/ioutil"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -57,16 +63,139 @@ func callUI(u *uiServer, path string, body interface{}) *httptest.ResponseRecord
 	req := httptest.NewRequest("POST", path, bytes.NewReader(b))
 	req.Host = strings.TrimPrefix(u.origin, "http://")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Replado-Token", u.token)
+	req.AddCookie(&http.Cookie{Name: u.cookieName(), Value: u.session})
 	rec := httptest.NewRecorder()
 	u.ServeHTTP(rec, req)
 	return rec
 }
 
+func newVisitor(t *testing.T) *http.Client {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Client{Jar: jar}
+}
+
+func visit(t *testing.T, visitor *http.Client, address string) (string, *http.Response) {
+	resp, err := visitor.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), resp
+}
+
+func mayAsk(t *testing.T, visitor *http.Client, origin string) bool {
+	resp, err := visitor.Post(origin+"/api/ping", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func TestAddressOpensThePageExactlyOnce(t *testing.T) {
+	u, srv := newUI(t)
+	defer srv.Close()
+	u.key, u.session = newToken(), ""
+	address := srv.URL + "/?t=" + u.key
+	first, second, stranger := newVisitor(t), newVisitor(t), newVisitor(t)
+	visit(t, stranger, srv.URL+"/?t="+newToken())
+	visit(t, stranger, srv.URL+"/?t=")
+	page, resp := visit(t, first, address)
+	if !strings.Contains(page, `id="setup"`) || resp.Request.URL.String() != srv.URL+"/" {
+		t.Fatalf("die Seite steht unter %s", resp.Request.URL)
+	}
+	visit(t, second, address)
+	if !mayAsk(t, first, srv.URL) || mayAsk(t, second, srv.URL) || mayAsk(t, stranger, srv.URL) {
+		t.Error("nur wer die Adresse zuerst öffnet, darf die Seite benutzen")
+	}
+	if visit(t, first, address); !mayAsk(t, first, srv.URL) {
+		t.Error("nach erneutem Öffnen im selben Browser ist die Seite abgelaufen")
+	}
+}
+
+func TestKeyIsTradedForAStrictCookie(t *testing.T) {
+	u, srv := newUI(t)
+	defer srv.Close()
+	key := newToken()
+	u.key, u.session = key, ""
+	req := httptest.NewRequest("GET", "/?t="+key, nil)
+	req.Host = strings.TrimPrefix(srv.URL, "http://")
+	rec := httptest.NewRecorder()
+	u.ServeHTTP(rec, req)
+	parts := strings.Split(rec.Header().Get("Set-Cookie"), "; ")
+	if len(parts) != 4 || strings.Join(parts[1:], "; ") != "Path=/; HttpOnly; SameSite=Strict" {
+		t.Fatalf("Cookie: %v", parts)
+	}
+	if value := strings.TrimPrefix(parts[0], u.cookieName()+"="); len(value) != 64 || value == key || u.key != "" {
+		t.Errorf("Schlüssel nicht getauscht: %s", parts[0])
+	}
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != srv.URL+"/" {
+		t.Errorf("Weiterleitung %d nach %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if other, second := newUI(t); other.cookieName() == u.cookieName() {
+		second.Close()
+		t.Error("zwei offene Einrichtungsseiten verdrängen sich")
+	} else {
+		second.Close()
+	}
+}
+
+func TestOnlyOneOfManySimultaneousVisitorsGetsIn(t *testing.T) {
+	u := &uiServer{key: newToken()}
+	key, in := u.key, int32(0)
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if u.redeem(key) != "" {
+				atomic.AddInt32(&in, 1)
+			}
+		}()
+	}
+	wg.Wait()
+	if in != 1 || u.redeem(key) != "" || u.redeem("") != "" {
+		t.Fatalf("%d-mal eingelassen", in)
+	}
+}
+
+func TestPageSaysHowToOpenItAgain(t *testing.T) {
+	defer useAppDir(t)()
+	u := &uiServer{session: newToken(), origin: "http://127.0.0.1:1234"}
+	page := func() string {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = "127.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		u.ServeHTTP(rec, req)
+		return html.UnescapeString(rec.Body.String())
+	}
+	if hint := `data-reopen="mit der heruntergeladenen Datei"`; !strings.Contains(page(), hint) || u.state()["reopen"] != "mit der heruntergeladenen Datei" {
+		t.Error("vor der Installation fehlt der Hinweis auf die heruntergeladene Datei")
+	}
+	writeFile(t, installedTarget(), []byte("programm"))
+	hint := reopenInstalled()
+	if !strings.Contains(page(), `data-reopen="`+hint+`"`) || u.state()["reopen"] != hint {
+		t.Errorf("nach der Installation fehlt %q", hint)
+	}
+	if onWindows := runtime.GOOS == "windows"; strings.Contains(hint, "Symbol neben der Uhr") != onWindows || strings.Contains(hint, installedTarget()) == onWindows {
+		t.Errorf("falscher Hinweis für %s: %s", runtime.GOOS, hint)
+	}
+	if strings.Contains(uiJS+uiHTML, "Symbol neben der Uhr") {
+		t.Error("die Seite nennt das Symbol auf jedem System")
+	}
+}
+
 func TestUILogActionFiltersAndPages(t *testing.T) {
 	defer useAppDir(t)()
 	fillProtocol()
-	u := &uiServer{token: newToken(), origin: "http://127.0.0.1:1234"}
+	u := &uiServer{session: newToken(), origin: "http://127.0.0.1:1234"}
 	rec := callUI(u, "/api/log", map[string]interface{}{"filter": "fehler"})
 	var res struct {
 		Entries []Entry `json:"entries"`
@@ -86,7 +215,7 @@ func TestUILogActionFiltersAndPages(t *testing.T) {
 }
 
 func TestUIPageHasTabsAndKeepsTheSetupApart(t *testing.T) {
-	u := &uiServer{token: newToken(), origin: "http://127.0.0.1:1234"}
+	u := &uiServer{session: newToken(), origin: "http://127.0.0.1:1234"}
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Host = "127.0.0.1:1234"
 	rec := httptest.NewRecorder()
@@ -152,7 +281,7 @@ func TestPageOffersANewLoginAndTheAutomaticStart(t *testing.T) {
 	defer useAppDir(t)()
 	signedInConfig(t, "/daten")
 	writeStatus(func(st *Status) { st.Rejected, st.LastError = true, "abgelehnt" })
-	rec := callUI(&uiServer{token: newToken(), origin: "http://127.0.0.1:1234"}, "/api/state", nil)
+	rec := callUI(&uiServer{session: newToken(), origin: "http://127.0.0.1:1234"}, "/api/state", nil)
 	var state struct {
 		Connected bool      `json:"connected"`
 		Autostart autostart `json:"autostart"`

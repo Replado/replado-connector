@@ -106,6 +106,12 @@ func openBrowser(url string) error {
 	return c.Start()
 }
 
+func reopenInstalled() string {
+	return "über das Symbol neben der Uhr oder im Startmenü unter „Replado Connector“"
+}
+
+func fromOtherUser(client, server string) bool { return false }
+
 func startsItself() bool { return false }
 
 func userDir() string {

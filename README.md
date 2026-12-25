@@ -36,8 +36,9 @@ Frage und holt sie automatisch nach, sobald er wieder läuft. Auf den einzelnen 
    | `replado-connector-linux-amd64.tar.gz`, `…-arm64.tar.gz` | Linux ab Kernel 3.2 |
 
    `SHA256SUMS.txt` enthält die Prüfsummen.
-2. Starten. Im Browser öffnet sich die Einrichtung. Sie ist nur auf diesem PC erreichbar
-   (`127.0.0.1`, zufälliger Port und Schlüssel).
+2. Starten. Im Browser öffnet sich die Einrichtung. Sie ist nur auf diesem PC erreichbar (`127.0.0.1`, zufälliger
+   Port). Der Schlüssel in der Adresse gilt genau einmal und wird gegen ein Cookie getauscht, das nur dieser Browser hat.
+   Unter Linux weist die Seite außerdem andere Benutzer desselben Rechners ab.
 3. Mit der Adresse des eigenen Replado, E-Mail und Passwort anmelden. Das geht nur als Administrator. Ist die
    Zwei-Faktor-Anmeldung aktiv, fragt der Connector nach dem Code.
 4. Den Datenordner der Software wählen, auf **Prüfen** klicken, die Lizenz bestätigen und den Ordner freigeben.
@@ -56,7 +57,8 @@ Ob und wann er startet, steht auf der Einrichtungsseite unter „Automatischer S
 
 Unter Windows zeigt ein Symbol neben der Uhr, ob der Connector mit Replado verbunden ist (farbig) oder nicht (grau).
 Ein Klick öffnet die Einrichtung, ein Rechtsklick zeigt den Zustand und „Connector beenden“. Die Einrichtung ist außerdem
-im Startmenü unter „Replado Connector“ zu finden.
+im Startmenü unter „Replado Connector“ zu finden. Unter macOS und Linux öffnet sie sich im Terminal mit dem installierten
+Programm (Ort siehe Tabelle). Den fertigen Befehl zeigt die Einrichtungsseite nach der Anmeldung.
 
 ### Ohne Bildschirm (Linux-Server)
 

@@ -22,7 +22,7 @@ const uiHTML = `<!doctype html>
     <button type="button" role="tab" id="tab-overview" aria-controls="view-overview" data-view="overview">Übersicht</button><button type="button" role="tab" id="tab-folders" aria-controls="view-folders" data-view="folders">Ordner <span id="folder-count" class="count"></span></button><button type="button" role="tab" id="tab-log" aria-controls="view-log" data-view="log">Protokoll</button>
   </div>
 </div>
-<div class="main">
+<div class="main" id="main" data-reopen="REOPEN">
   <div id="outdated" class="notice" role="status" hidden></div>
   <div id="error" class="alert" role="alert" hidden></div>
 
@@ -41,7 +41,7 @@ const uiHTML = `<!doctype html>
   </div>
 
   <div id="view-overview" class="view" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1" hidden>
-    <p id="installed" class="notice" role="status" hidden>Der Replado Connector ist jetzt auf diesem Rechner installiert. Die heruntergeladene Datei wird nicht mehr gebraucht und kann gelöscht werden.</p>
+    <p id="installed" class="notice" role="status" hidden></p>
     <div id="first-folder" class="card highlight" hidden>
       <h2>Nächster Schritt: Ordner freigeben</h2>
       <p>Geben Sie den Datenordner Ihrer Software frei. Erst dann kann Replado dort nachsehen.</p>
@@ -251,18 +251,6 @@ button[disabled] { opacity: 0.5; cursor: default; }
 
 const uiJS = `(function () {
   'use strict';
-  var token = '';
-  try { token = window.sessionStorage.getItem('replado-token') || ''; } catch (e) {}
-  var fromQuery = /[?&]t=([A-Za-z0-9_-]+)/.exec(location.search);
-  if (fromQuery) {
-    token = fromQuery[1];
-    try { window.sessionStorage.setItem('replado-token', token); } catch (e) {}
-    if (window.history && window.history.replaceState) window.history.replaceState(null, '', '/');
-  } else if (location.hash.length > 1) {
-    token = location.hash.substring(1);
-    try { window.sessionStorage.setItem('replado-token', token); } catch (e) {}
-    if (window.history && window.history.replaceState) window.history.replaceState(null, '', '/');
-  }
   var $ = function (id) { return document.getElementById(id); };
 
   function setText(node, text) {
@@ -314,6 +302,7 @@ const uiJS = `(function () {
   var relogin = false;
   var loginOpen = false;
   var stepsOpen = false;
+  var again = '';
   try { view = window.sessionStorage.getItem('replado-view') || 'overview'; } catch (e) {}
 
   function show(node, visible) {
@@ -337,11 +326,20 @@ const uiJS = `(function () {
     show($('error'), !!message);
   }
 
+  function reopen(first) {
+    return 'Bitte ' + first + 'öffnen Sie die Einstellungen neu, ' + again + '.';
+  }
+
+  function expired() {
+    return navigator.cookieEnabled === false
+      ? 'Der Browser nimmt keine Cookies an. ' + reopen('erlauben Sie Cookies für diese Seite und ')
+      : 'Diese Seite ist abgelaufen. ' + reopen('');
+  }
+
   function api(action, data, done, failed) {
     var xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/' + action, true);
     xhr.setRequestHeader('Content-Type', 'application/json');
-    xhr.setRequestHeader('X-Replado-Token', token);
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) return;
       var body = {};
@@ -350,7 +348,7 @@ const uiJS = `(function () {
         if (done) done(body);
         return;
       }
-      var message = xhr.status === 401 ? 'Diese Seite ist abgelaufen. Bitte den Replado Connector neu öffnen.' : (xhr.status === 0 ? 'Der Replado Connector ist nicht mehr geöffnet. Bitte neu starten.' : (body.error || 'Unbekannter Fehler'));
+      var message = xhr.status === 401 ? expired() : (xhr.status === 0 ? 'Der Replado Connector ist nicht mehr geöffnet. ' + reopen('') : (body.error || 'Unbekannter Fehler'));
       if (failed) failed(message); else showError(message);
     };
     xhr.send(stringify(data || {}));
@@ -436,8 +434,9 @@ const uiJS = `(function () {
   function render(s) {
     var first = state === null;
     state = s;
+    again = s.reopen;
     setText($('about'), 'Version ' + s.version + ' · ' + s.os);
-    setText($('outdated'), s.outdated ? 'Der Replado Connector wurde auf Version ' + s.version + ' aktualisiert. Bitte diese Seite schließen und die Einstellungen über das Symbol neben der Uhr neu öffnen.' : '');
+    setText($('outdated'), s.outdated ? 'Der Replado Connector wurde auf Version ' + s.version + ' aktualisiert. ' + reopen('schließen Sie diese Seite und ') : '');
     show($('outdated'), !!s.outdated);
     if (!s.connected) relogin = false;
     showLogin(!ready(), s);
@@ -445,7 +444,8 @@ const uiJS = `(function () {
     show($('cancel-login'), relogin);
     setText($('login-notice'), s.notice);
     show($('login-notice'), !!s.notice);
-    show($('installed'), s.connected && s.downloaded);
+    setText($('installed'), 'Der Replado Connector ist jetzt auf diesem Rechner installiert. Die heruntergeladene Datei wird nicht mehr gebraucht und kann gelöscht werden. Die Einstellungen öffnen Sie später ' + again + '.');
+    show($('installed'), s.connected && s.downloaded && s.installed);
     var st = s.status || {};
     var folders = s.folders || [];
     if (!s.connected) {
@@ -613,10 +613,7 @@ const uiJS = `(function () {
   }
 
   function start() {
-    if (!token) {
-      showError('Diese Seite ist abgelaufen. Bitte den Replado Connector neu öffnen.');
-      return;
-    }
+    again = $('main').getAttribute('data-reopen');
     $('login').onsubmit = function (event) {
       if (event && event.preventDefault) event.preventDefault();
       disable($('login-button'), true);

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/ioutil"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -156,10 +157,50 @@ func osVersion() string {
 func hideWindow(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
 func openBrowser(url string) error {
-	if runtime.GOOS == "darwin" {
-		return exec.Command("open", url).Start()
+	if runtime.GOOS != "darwin" {
+		return exec.Command("xdg-open", url).Start()
 	}
-	return exec.Command("xdg-open", url).Start()
+	c := exec.Command("/usr/bin/osascript")
+	c.Stdin = strings.NewReader(`open location "` + url + `"`)
+	return c.Run()
+}
+
+func reopenInstalled() string {
+	return "im Terminal mit diesem Befehl: " + shellQuoted(installedTarget())
+}
+
+func fromOtherUser(client, server string) bool {
+	owner, established := socketOwner(client, server)
+	if owner == "" {
+		return false
+	}
+	return !established || owner != userID() && owner != "0" && owner != os.Getenv("SUDO_UID")
+}
+
+func socketOwner(client, server string) (string, bool) {
+	from, to := kernelAddress(client), kernelAddress(server)
+	for table, prefix := range map[string]string{"tcp": "", "tcp6": "0000000000000000FFFF0000"} {
+		b, err := ioutil.ReadFile(filepath.Join(processDir, "net", table))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) > 7 && f[1] == prefix+from && f[2] == prefix+to {
+				return f[7], f[3] == tcpEstablished
+			}
+		}
+	}
+	return "", false
+}
+
+func kernelAddress(address string) string {
+	host, port, _ := net.SplitHostPort(address)
+	number, _ := strconv.Atoi(port)
+	ip := net.ParseIP(host).To4()
+	if ip == nil {
+		return ""
+	}
+	return fmt.Sprintf("%02X%02X%02X%02X:%04X", ip[3], ip[2], ip[1], ip[0], number)
 }
 
 func launchAgentPath() string {

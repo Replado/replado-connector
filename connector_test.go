@@ -194,7 +194,7 @@ func TestToolsReadOnlyConfirmedFolders(t *testing.T) {
 }
 
 func newUI(t *testing.T) (*uiServer, *httptest.Server) {
-	u := &uiServer{token: newToken(), client: httpClient(5 * time.Second)}
+	u := &uiServer{session: newToken(), client: httpClient(5 * time.Second)}
 	u.touch()
 	srv := httptest.NewServer(u)
 	u.origin = srv.URL
@@ -204,7 +204,7 @@ func newUI(t *testing.T) (*uiServer, *httptest.Server) {
 func uiRequestTo(t *testing.T, srv *httptest.Server, method, path, token, origin, contentType, body string) int {
 	req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
 	if token != "" {
-		req.Header.Set("X-Replado-Token", token)
+		req.AddCookie(&http.Cookie{Name: "replado-" + req.URL.Port(), Value: token})
 	}
 	if origin != "" {
 		req.Header.Set("Origin", origin)
@@ -234,10 +234,10 @@ func TestLocalPageRejectsForeignRequests(t *testing.T) {
 		{"Seite ohne Schlüssel", "GET", "/", "", "", "", 200},
 		{"API ohne Schlüssel", "POST", "/api/state", "", "", j, 401},
 		{"API mit falschem Schlüssel", "POST", "/api/state", strings.Repeat("0", 64), "", j, 401},
-		{"fremde Webseite", "POST", "/api/state", u.token, "https://boese.example", j, 403},
-		{"GET auf API", "GET", "/api/state", u.token, "", "", 405},
-		{"Formular statt JSON", "POST", "/api/state", u.token, "", "text/plain", 415},
-		{"richtig", "POST", "/api/state", u.token, srv.URL, j, 200},
+		{"fremde Webseite", "POST", "/api/state", u.session, "https://boese.example", j, 403},
+		{"GET auf API", "GET", "/api/state", u.session, "", "", 405},
+		{"Formular statt JSON", "POST", "/api/state", u.session, "", "text/plain", 415},
+		{"richtig", "POST", "/api/state", u.session, srv.URL, j, 200},
 	}
 	for _, c := range checks {
 		if got := uiRequestTo(t, srv, c.method, c.path, c.token, c.origin, c.contentType, "{}"); got != c.want {
@@ -246,7 +246,7 @@ func TestLocalPageRejectsForeignRequests(t *testing.T) {
 	}
 	req, _ := http.NewRequest("POST", srv.URL+"/api/state", strings.NewReader("{}"))
 	req.Host = "boese.example"
-	req.Header.Set("X-Replado-Token", u.token)
+	req.AddCookie(&http.Cookie{Name: u.cookieName(), Value: u.session})
 	req.Header.Set("Content-Type", j)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -256,7 +256,7 @@ func TestLocalPageRejectsForeignRequests(t *testing.T) {
 	if resp.StatusCode != 403 {
 		t.Errorf("fremder Host (DNS-Rebinding): Status %d", resp.StatusCode)
 	}
-	if uiRequestTo(t, srv, "POST", "/api/state", u.token, "", j, strings.Repeat("x", maxUIBody+10)) != 413 {
+	if uiRequestTo(t, srv, "POST", "/api/state", u.session, "", j, strings.Repeat("x", maxUIBody+10)) != 413 {
 		t.Error("zu große Anfrage angenommen")
 	}
 }

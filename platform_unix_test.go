@@ -6,9 +6,11 @@ package main
 import (
 	"io/ioutil"
 	"log"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -115,6 +117,56 @@ func TestRootLeavesEverythingToTheOwnerOfTheFolder(t *testing.T) {
 	})
 	if seen < 14 {
 		t.Errorf("nur %d Dateien und Ordner geprüft", seen)
+	}
+}
+
+func TestOtherUsersCannotOpenThePage(t *testing.T) {
+	old, caller := processDir, os.Getenv("SUDO_UID")
+	processDir = tempDir(t)
+	defer func() {
+		os.RemoveAll(processDir)
+		processDir = old
+		os.Setenv("SUDO_UID", caller)
+	}()
+	os.Setenv("SUDO_UID", "4711")
+	const header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	row := func(from, to, state, uid string) string {
+		return "   7: " + from + " " + to + " " + state + " 00000000:00000000 00:00000000 00000000  " + uid + "        0 12345 1\n"
+	}
+	const ours, theirs, mapped = "0100007F:04D2", "0100007F:D431", "0000000000000000FFFF0000"
+	server := row(ours, theirs, "01", userID())
+	visit := func(tcp, tcp6 string) (int, *uiServer) {
+		writeFile(t, filepath.Join(processDir, "net", "tcp"), []byte(header+server+tcp))
+		writeFile(t, filepath.Join(processDir, "net", "tcp6"), []byte(header+tcp6))
+		u := &uiServer{key: "schluessel", origin: "http://127.0.0.1:1234"}
+		req := httptest.NewRequest("GET", "/?t=schluessel", nil)
+		req.Host, req.RemoteAddr = "127.0.0.1:1234", "127.0.0.1:54321"
+		rec := httptest.NewRecorder()
+		u.ServeHTTP(rec, req)
+		return rec.Code, u
+	}
+	other := strconv.Itoa(os.Getuid() + 1)
+	cases := []struct {
+		name, tcp, tcp6 string
+		let             bool
+	}{
+		{"eigener Benutzer", row(theirs, ours, "01", userID()), "", true},
+		{"eigener Benutzer über IPv6", "", row(mapped+theirs, mapped+ours, "01", userID()), true},
+		{"root", row(theirs, ours, "01", "0"), "", true},
+		{"wer sudo aufgerufen hat", row(theirs, ours, "01", "4711"), "", true},
+		{"fremder Benutzer", row(theirs, ours, "01", other), "", false},
+		{"fremder Benutzer über IPv6", "", row(mapped+theirs, mapped+ours, "01", other), false},
+		{"schon wieder geschlossen", row(theirs, ours, "05", "0"), "", false},
+		{"andere Verbindungen", row("0100007F:D432", ours, "01", other), "", true},
+	}
+	for _, c := range cases {
+		if code, u := visit(c.tcp, c.tcp6); (code == 302) != c.let || !c.let && (code != 403 || u.key == "") {
+			t.Errorf("%s: Antwort %d, Schlüssel verbraucht %v", c.name, code, u.key == "")
+		}
+	}
+	os.RemoveAll(processDir)
+	if fromOtherUser("127.0.0.1:54321", "127.0.0.1:1234") {
+		t.Error("ohne Auskunft des Systems wird niemand abgewiesen")
 	}
 }
 
