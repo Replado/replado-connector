@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,6 +99,47 @@ func TestUIPageHasTabsAndKeepsTheSetupApart(t *testing.T) {
 	}
 	if strings.Contains(page, "1. Mit Replado verbinden") {
 		t.Error("Die alten nummerierten Schritte sind noch da")
+	}
+}
+
+var unusableInOldBrowsers = map[string][]string{
+	"HTML": {
+		`</?(section|main|header|footer|nav|article|aside|figure|details|summary|dialog|template)\b`,
+	},
+	"CSS": {
+		`display:\s*(inline-)?(flex|grid)`, `var\(--`,
+	},
+	"JavaScript": {
+		`(^|[^.\w])JSON\.`, `\.textContent\b`, `\.(forEach|map|filter|reduce|some|every|indexOf|includes|find)\(`,
+		`\.(trim|startsWith|endsWith|padStart|bind)\(`, `\.(classList|dataset|children|firstElementChild|innerText)\b`,
+		`\.(querySelector|querySelectorAll|getElementsByClassName|closest|remove|append)\(`,
+		`\b(Object\.(keys|assign|entries)|Array\.isArray|Date\.now)\(`, `\b(let|const|class|async|await)\s`, `=>`,
+		`\b(fetch|Promise)\b`, `,\s*[}\]]`, `\.(delete|default|class|catch|new|return)\b`,
+	},
+}
+
+func TestPageUsesOnlyWhatOldBrowsersKnow(t *testing.T) {
+	parts := map[string]string{"HTML": uiHTML, "CSS": uiCSS, "JavaScript": uiJS}
+	for part, patterns := range unusableInOldBrowsers {
+		for _, pattern := range patterns {
+			if found := regexp.MustCompile("(?m)" + pattern).FindStringIndex(parts[part]); found != nil {
+				line := 1 + strings.Count(parts[part][:found[0]], "\n")
+				t.Errorf("%s, Zeile %d: %q kennen Internet Explorer 7 und 8 nicht", part, line, strings.TrimSpace(parts[part][found[0]:found[1]]))
+			}
+		}
+	}
+}
+
+func TestHiddenElementsAreAlsoHiddenByTheScript(t *testing.T) {
+	for _, tag := range regexp.MustCompile(`<[^>]*\shidden>`).FindAllString(uiHTML, -1) {
+		id := regexp.MustCompile(`id="([^"]+)"`).FindStringSubmatch(tag)
+		if id == nil {
+			t.Errorf("%s hat keine Kennung", tag)
+			continue
+		}
+		if !strings.HasPrefix(id[1], "view-") && !strings.Contains(uiJS, "show($('"+id[1]+"'),") {
+			t.Errorf("%s bleibt in Internet Explorer 7 und 8 sichtbar", tag)
+		}
 	}
 }
 
