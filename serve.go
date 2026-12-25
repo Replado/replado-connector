@@ -400,6 +400,7 @@ type scanner struct {
 	wait     time.Duration
 	noted    Entry
 	reported string
+	access   string
 }
 
 func folderKey(paths []string) string { return strings.Join(paths, "\n") }
@@ -467,7 +468,7 @@ func pollBody(c *Config, s *scanner) map[string]interface{} {
 		report.Sources = []*Source{}
 	}
 	b, _ := json.Marshal(report)
-	if string(b) != s.reported {
+	if string(b) != s.reported || c.Secret != s.access {
 		body["sources"] = report.Sources
 		body["folders"] = report.Folders
 	}
@@ -487,7 +488,7 @@ func pollOnce(long, short *http.Client, c *Config, s *scanner) error {
 			Sources interface{} `json:"sources"`
 			Folders interface{} `json:"folders"`
 		}{body["sources"], body["folders"]})
-		s.reported = string(b)
+		s.reported, s.access = string(b), c.Secret
 	}
 	writeStatus(func(st *Status) {
 		st.LastContact = time.Now().Format(time.RFC3339)

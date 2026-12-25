@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +238,33 @@ func TestNewLoginDuringARequestLeavesNoFalseAlarm(t *testing.T) {
 		if e.Kind == "abmeldung" || e.Text == "Anmeldung abgelehnt" {
 			t.Errorf("falscher Eintrag: %+v", e)
 		}
+	}
+}
+
+func TestNewAccessGetsFoldersAndDatabasesAgain(t *testing.T) {
+	defer useAppDir(t)()
+	allowed, _ := sampleData(t)
+	fake := &fakeReplado{secret: "lc_eins"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	c := &Config{Server: srv.URL, Secret: "lc_eins"}
+	if err := addFolder(c, allowed, true); err != nil {
+		t.Fatal(err)
+	}
+	s := &scanner{}
+	s.ensure(c, false)
+	for _, secret := range []string{"lc_eins", "lc_eins", "lc_zwei"} {
+		fake.secret, c.Secret = secret, secret
+		if err := pollOnce(srv.Client(), srv.Client(), c, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sent []bool
+	for _, poll := range fake.polls {
+		sent = append(sent, poll["sources"] != nil && poll["folders"] != nil)
+	}
+	if !reflect.DeepEqual(sent, []bool{true, false, true}) {
+		t.Fatalf("Ordner und Datenbanken gemeldet: %v", sent)
 	}
 }
 
