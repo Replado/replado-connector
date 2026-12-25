@@ -269,32 +269,57 @@ func nonEmpty(s, fallback string) string {
 }
 
 func ensureInstalled() error {
-	dir := appDir()
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(dir, exeName())
-	if !samePath(self, target) {
-		stopRunning()
-		if err := copyFile(self, target); err != nil {
-			return errf("Kopieren nach %s: %v", dir, err)
-		}
+	target := installedTarget()
+	copyErr := placeProgram(self, target)
+	if copyErr != nil {
+		copyErr = errf("Kopieren nach %s: %v", filepath.Dir(target), cause(copyErr))
+	}
+	if copyErr != nil && !fileExists(target) {
+		return copyErr
 	}
 	if err := setAutostart(target); err != nil {
 		return errf("Autostart: %v", err)
 	}
 	installShortcut(target)
+	if err := startService(target); err != nil {
+		return err
+	}
+	return copyErr
+}
+
+func startService(program string) error {
 	if startsItself() {
 		return nil
 	}
-	c := exec.Command(target, "serve")
-	c.Dir = dir
+	c := exec.Command(program, "serve")
+	c.Dir = filepath.Dir(program)
 	hideWindow(c)
 	return c.Start()
+}
+
+func placeProgram(self, target string) error {
+	if samePath(self, target) || !outdatedProgram(target) {
+		return nil
+	}
+	program, err := os.Open(self)
+	if err != nil {
+		return err
+	}
+	defer program.Close()
+	if err := writeFresh(target, program, 0700); err != nil {
+		return err
+	}
+	stopRunning()
+	return useFresh(target, programPatience)
+}
+
+func outdatedProgram(path string) bool {
+	installed, err := checkNewBinary(path)
+	return err != nil || versionParts(installed) == nil || newerVersion(version, installed)
 }
 
 func uninstall() error {
@@ -304,28 +329,6 @@ func uninstall() error {
 	os.Remove(configPath())
 	scheduleRemoveDir(appDir())
 	return nil
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	tmp := dst + ".neu"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	os.Remove(dst)
-	return os.Rename(tmp, dst)
 }
 
 func setupLog() {

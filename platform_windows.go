@@ -189,6 +189,8 @@ func stopRunning() {
 	run("taskkill", "/F", "/IM", exeName(), "/FI", "PID ne "+strconv.Itoa(os.Getpid()))
 }
 
+func keepOld(program, old string) error { return os.Rename(program, old) }
+
 func scheduleRemoveDir(dir string) {
 	c := exec.Command("cmd", "/C", "ping 127.0.0.1 -n 3 > nul & rmdir /S /Q \""+dir+"\"")
 	hideWindow(c)

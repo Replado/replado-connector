@@ -41,6 +41,7 @@ const (
 	updateMaxAsset     = 40 << 20
 	updateMaxRedirects = 5
 	updateCheckTimeout = 20 * time.Second
+	programPatience    = 5 * time.Second
 )
 
 var (
@@ -266,11 +267,10 @@ func runVersion(path string) (string, error) {
 }
 
 func replaceBinary(target string, binary []byte, want string) error {
-	fresh := target + ".neu"
-	old := target + ".alt"
-	if err := ioutil.WriteFile(fresh, binary, 0700); err != nil {
+	if err := writeFresh(target, bytes.NewReader(binary), 0700); err != nil {
 		return err
 	}
+	fresh := freshPath(target)
 	if got, err := checkNewBinary(fresh); err != nil || got != want {
 		os.Remove(fresh)
 		if err == nil {
@@ -278,14 +278,13 @@ func replaceBinary(target string, binary []byte, want string) error {
 		}
 		return err
 	}
-	os.Remove(old)
-	if err := os.Rename(target, old); err != nil {
+	old := target + ".alt"
+	if err := keepOld(target, old); err != nil {
 		os.Remove(fresh)
 		return err
 	}
-	if err := os.Rename(fresh, target); err != nil {
+	if err := useFresh(target, programPatience); err != nil {
 		os.Rename(old, target)
-		os.Remove(fresh)
 		return err
 	}
 	return nil

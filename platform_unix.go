@@ -216,6 +216,14 @@ func startsItself() bool {
 	return err == nil
 }
 
+func keepOld(program, old string) error {
+	os.Remove(old)
+	if os.Link(program, old) == nil {
+		return nil
+	}
+	return os.Rename(program, old)
+}
+
 func scheduleRemoveDir(dir string) { os.RemoveAll(dir) }
 
 func restartAfterUpdate(exe string) {
