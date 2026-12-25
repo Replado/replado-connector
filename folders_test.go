@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -95,6 +96,36 @@ func TestFoldersHoldingUserOrSystemFoldersAreRefused(t *testing.T) {
 	for _, dir := range []string{filepath.Join(homeDir(), "Topfakt"), filepath.Join(filepath.Dir(systemDirs()[0]), "Topfakt", "Daten")} {
 		if isRootLike(dir) {
 			t.Errorf("%s lässt sich nicht freigeben", dir)
+		}
+	}
+}
+
+func TestFoldersAroundAMovedUserFolderAreRefused(t *testing.T) {
+	variable := "HOME"
+	if runtime.GOOS == "windows" {
+		variable = "USERPROFILE"
+	}
+	f := newLinkedFolders(t)
+	defer os.RemoveAll(f.base)
+	defer os.Setenv(variable, os.Getenv(variable))
+	users := filepath.Join(f.base, "benutzer")
+	os.Setenv(variable, filepath.Join(users, "julia"))
+	if err := os.MkdirAll(filepath.Join(users, "julia", "Topfakt"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	detour := filepath.Join(f.base, "umweg")
+	f.link(t, f.base, detour)
+	for path, refused := range map[string]bool{
+		f.base:                                   true,
+		users:                                    true,
+		filepath.Join(users, "julia"):            true,
+		filepath.Join(users, "julia", "Topfakt"): false,
+		filepath.Join(detour, "benutzer"):        true,
+		filepath.Join(detour, "freigegeben"):     false,
+		f.released:                               false,
+	} {
+		if clean, err := validateFolder(path); (err != nil) != refused {
+			t.Errorf("%s: %q %v", path, clean, err)
 		}
 	}
 }

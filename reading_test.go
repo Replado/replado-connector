@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -355,6 +356,24 @@ func TestInterruptedLoadingStillFindsWhatWasRead(t *testing.T) {
 	readAt = (*os.File).ReadAt
 	if found = searchWithin(t, []TableInfo{table}, "Meier", 20*time.Second); len(found.hits) != 1 || len(found.problems) != 0 {
 		t.Fatalf("danach: %v %v", found.hits, found.problems)
+	}
+}
+
+func TestPartsSharedWithOtherSearchesAreNeverOverwritten(t *testing.T) {
+	path := filepath.Join(tempDir(t), "KUNDEN.DBF")
+	defer os.RemoveAll(filepath.Dir(path))
+	content := manyCustomers(20000).encode()
+	writeFile(t, path, content)
+	loaded := append(make([]byte, 0, len(content)), content[:100000]...)
+	d := &tableData{path: path, size: int64(len(content)), limit: newTimeLimit(), began: time.Now(), buf: loaded, shared: true}
+	defer d.close()
+	for off := int64(0); off+27 <= d.size; off += 27 {
+		if rec, err := d.at(off, 27); err != nil || !bytes.Equal(rec, content[off:off+27]) {
+			t.Fatalf("ab Byte %d: %q %v", off, rec, err)
+		}
+	}
+	if !bytes.Equal(loaded, content[:100000]) {
+		t.Error("der gemeinsame Teil wurde überschrieben")
 	}
 }
 
