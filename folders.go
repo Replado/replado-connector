@@ -19,7 +19,11 @@ func cleanPath(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
-	return filepath.Clean(p)
+	p = filepath.Clean(p)
+	if share := filepath.VolumeName(p); len(share) > len("C:") && len(p) == len(share)+1 {
+		return share
+	}
+	return p
 }
 
 func samePath(a, b string) bool {
@@ -43,17 +47,80 @@ func isLink(path string) bool {
 	return err == nil && st.Mode()&os.ModeSymlink != 0
 }
 
+func followLink(path string) string {
+	if !isLink(path) {
+		return path
+	}
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		return target
+	}
+	return path
+}
+
+func followLinks(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		out = append(out, followLink(cleanPath(p)))
+	}
+	return out
+}
+
+func missedByName(missed []string) []string {
+	var out []string
+	for _, p := range missed {
+		if isLink(p) {
+			p += " (nur eine Verknüpfung, bitte entfernen und neu freigeben)"
+		}
+		out = append(out, p)
+	}
+	return listed(out)
+}
+
+func spellings(path string) []string {
+	path = localForm(filepath.Clean(path))
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		return []string{path, localForm(target)}
+	}
+	return []string{path}
+}
+
 func isRootLike(p string) bool {
-	clean := filepath.Clean(p)
-	if filepath.Dir(clean) == clean {
-		return true
-	}
-	if home := homeDir(); home != "" && samePath(clean, home) {
-		return true
-	}
-	for _, blocked := range systemDirs() {
-		if inside(clean, blocked) {
+	for _, path := range spellings(p) {
+		if isWholeDrive(path) || holdsUserFolder(path) || isSystemFolder(path) {
 			return true
+		}
+	}
+	return false
+}
+
+func isWholeDrive(path string) bool {
+	volume := filepath.VolumeName(path)
+	inVolume := strings.Trim(path[len(volume):], string(os.PathSeparator))
+	return inVolume == "" && !isNetworkShare(volume)
+}
+
+func isNetworkShare(volume string) bool { return strings.HasPrefix(volume, `\\`) }
+
+func holdsUserFolder(path string) bool {
+	for _, folder := range append(userFolders(), homeDir()) {
+		if folder == "" {
+			continue
+		}
+		for _, one := range spellings(folder) {
+			if inside(one, path) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSystemFolder(path string) bool {
+	for _, folder := range systemDirs() {
+		for _, one := range spellings(folder) {
+			if inside(path, one) || inside(one, path) {
+				return true
+			}
 		}
 	}
 	return false
@@ -68,8 +135,9 @@ func validateFolder(p string) (string, error) {
 	if err != nil || !st.IsDir() {
 		return "", errf("Den Ordner %s gibt es nicht oder er ist nicht lesbar.", clean)
 	}
-	if isRootLike(clean) {
-		return "", errf("Bitte den Ordner der Software wählen, nicht ein ganzes Laufwerk, den Benutzerordner oder einen Systemordner.")
+	clean = shareBehindDrive(followLink(clean))
+	if isLink(clean) || isRootLike(clean) {
+		return "", errf("Bitte den Ordner der Software wählen, nicht ein ganzes Laufwerk, einen Benutzerordner oder einen Systemordner.")
 	}
 	return clean, nil
 }
@@ -96,10 +164,12 @@ func addFolder(c *Config, p string, confirmed bool) error {
 }
 
 func removeFolder(c *Config, p string) bool {
-	for i, f := range c.Folders {
-		if samePath(f.Path, p) {
-			c.Folders = append(c.Folders[:i], c.Folders[i+1:]...)
-			return true
+	for _, path := range []string{p, followLink(cleanPath(p))} {
+		for i, f := range c.Folders {
+			if samePath(f.Path, path) {
+				c.Folders = append(c.Folders[:i], c.Folders[i+1:]...)
+				return true
+			}
 		}
 	}
 	return false

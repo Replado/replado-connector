@@ -48,6 +48,17 @@ func systemDirs() []string {
 	return []string{"/usr", "/bin", "/sbin", "/etc", "/proc", "/sys", "/dev", "/boot", "/run", "/lib", "/lib64"}
 }
 
+func userFolders() []string {
+	if runtime.GOOS == "darwin" {
+		return []string{"/Users", "/var/root"}
+	}
+	return []string{"/home", "/root"}
+}
+
+func localForm(path string) string { return path }
+
+func shareBehindDrive(path string) string { return path }
+
 func browseRoots() []string {
 	roots := []string{}
 	if home := homeDir(); home != "" {

@@ -82,6 +82,86 @@ func TestTablesTurnedIntoLinksAreNotRead(t *testing.T) {
 	refused("freigegebener Ordner", "KUNDEN")
 }
 
+func TestFoldersHoldingUserOrSystemFoldersAreRefused(t *testing.T) {
+	refused := []string{homeDir(), filepath.Dir(homeDir())}
+	for _, dir := range append(userFolders(), systemDirs()...) {
+		refused = append(refused, dir, filepath.Dir(dir))
+	}
+	for _, dir := range refused {
+		if !isRootLike(dir) {
+			t.Errorf("%s lässt sich freigeben", dir)
+		}
+	}
+	for _, dir := range []string{filepath.Join(homeDir(), "Topfakt"), filepath.Join(filepath.Dir(systemDirs()[0]), "Topfakt", "Daten")} {
+		if isRootLike(dir) {
+			t.Errorf("%s lässt sich nicht freigeben", dir)
+		}
+	}
+}
+
+func TestLinkedFolderIsReleasedAtItsTarget(t *testing.T) {
+	defer useAppDir(t)()
+	f := newLinkedFolders(t)
+	defer os.RemoveAll(f.base)
+	link := filepath.Join(f.base, "Topfakt")
+	f.link(t, f.released, link)
+	clean, err := validateFolder(link)
+	if err != nil || !samePath(clean, f.released) {
+		t.Fatalf("%q statt %q, %v", clean, f.released, err)
+	}
+	if found := scanOnly([]string{clean}); len(found) != 2 {
+		t.Errorf("%d Datenbanken gefunden", len(found))
+	}
+	c := &Config{}
+	for _, path := range []string{link, f.released} {
+		if err := addFolder(c, path, true); err != nil || len(c.Folders) != 1 {
+			t.Fatalf("%s: %v %+v", path, err, c.Folders)
+		}
+	}
+	if !removeFolder(c, link) || len(c.Folders) != 0 {
+		t.Error("über die Verknüpfung nicht entfernt")
+	}
+	for name, target := range map[string]string{"alle": filepath.Dir(homeDir()), "ich": homeDir(), "system": systemDirs()[0], "nichts": filepath.Join(f.base, "gibt-es-nicht")} {
+		path := filepath.Join(f.base, name)
+		f.link(t, target, path)
+		if clean, err := validateFolder(path); err == nil {
+			t.Errorf("Verknüpfung auf %s freigegeben als %s", target, clean)
+		}
+	}
+}
+
+func TestFolderBrowserShowsLinkedFolders(t *testing.T) {
+	f := newLinkedFolders(t)
+	defer os.RemoveAll(f.base)
+	f.link(t, f.released, filepath.Join(f.base, "Topfakt"))
+	f.link(t, filepath.Join(f.base, "fehlt"), filepath.Join(f.base, "tot"))
+	f.link(t, filepath.Join(f.payroll, "ALT.DBF"), filepath.Join(f.base, "datei"))
+	res, err := listDirs(f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, d := range res.(map[string]interface{})["dirs"].([]dirEntry) {
+		names = append(names, d.Name)
+	}
+	if got := strings.Join(names, ","); got != "freigegeben,lohn,probe,Topfakt" {
+		t.Errorf("angeboten werden %s", got)
+	}
+}
+
+func TestReleasedLinkFromAnOlderVersionIsReported(t *testing.T) {
+	defer useAppDir(t)()
+	f := newLinkedFolders(t)
+	defer os.RemoveAll(f.base)
+	link := filepath.Join(f.base, "Topfakt")
+	f.link(t, f.released, link)
+	(&scanner{}).ensure(&Config{Folders: []Folder{{Path: link, Confirmed: true, Confirmation: confirmationText}}}, false)
+	want := link + " (nur eine Verknüpfung, bitte entfernen und neu freigeben)"
+	if st := readStatus(); st.Sources != 0 || len(st.Unreadable) != 1 || st.Unreadable[0] != want {
+		t.Errorf("%+v", st)
+	}
+}
+
 func TestFoldersBelowALinkStayReadable(t *testing.T) {
 	f := newLinkedFolders(t)
 	defer os.RemoveAll(f.base)

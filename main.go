@@ -214,7 +214,7 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 		logout(httpClient(30 * time.Second))
 		return uninstall()
 	case "scan":
-		paths := positional(rest)
+		paths := followLinks(positional(rest))
 		if len(paths) == 0 {
 			return errf("Bitte mindestens einen Ordner angeben.")
 		}
@@ -238,8 +238,9 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 		if len(pos) > 1 {
 			raw = pos[1]
 		}
-		setRoots([]string{path})
-		Scan([]string{path})
+		paths := followLinks([]string{path})
+		setRoots(paths)
+		Scan(paths)
 		res, err := callTool(pos[0], json.RawMessage(raw))
 		if err != nil {
 			return err
@@ -248,7 +249,7 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 		fmt.Fprintln(out, string(b))
 		return nil
 	case "mcp":
-		paths := positional(rest)
+		paths := followLinks(positional(rest))
 		if len(paths) == 0 {
 			return errf("Bitte mindestens einen Ordner angeben.")
 		}

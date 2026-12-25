@@ -486,7 +486,7 @@ const uiJS = `(function () {
       ? 'Zuletzt eingelesen: ' + when(st.scanned_at) + ' · ' + (st.sources === 1 ? '1 Datenbank gefunden.' : st.sources + ' Datenbanken gefunden.')
       : 'Noch nicht eingelesen. Das geschieht automatisch nach der Freigabe eines Ordners.');
     var missing = st.unreadable || [];
-    setText($('unreadable'), 'Gerade nicht lesbar: ' + missing.join(', ') + '. Der Connector versucht es von selbst noch einmal.');
+    setText($('unreadable'), 'Nicht lesbar: ' + missing.join(', ') + '. Der Connector versucht es von selbst noch einmal.');
     show($('unreadable'), missing.length > 0);
     setText($('confirm-text'), s.confirmation);
     if (first || !s.connected) select(view, false);

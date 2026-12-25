@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -344,20 +346,106 @@ func TestPauseEndsWhenTheSettingsChange(t *testing.T) {
 	}
 }
 
-func TestLongProblemsStillReachReplado(t *testing.T) {
-	defer useAppDir(t)()
-	var sent struct {
-		ID    string `json:"id"`
-		Error string `json:"error"`
+func releasedSource(t *testing.T, dir string) string {
+	c, err := updateConfig(func(c *Config) error { return addFolder(c, dir, true) })
+	if err != nil {
+		t.Fatal(err)
 	}
+	(&scanner{}).ensure(c, false)
+	if len(getSources()) != 1 {
+		t.Fatalf("%d Datenbanken in %s", len(getSources()), dir)
+	}
+	return getSources()[0].ID
+}
+
+type sentResult struct {
+	ID     string          `json:"id"`
+	Result json.RawMessage `json:"result"`
+	Error  string          `json:"error"`
+}
+
+func answered(t *testing.T, tool, args string) sentResult {
+	var sent []sentResult
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewDecoder(r.Body).Decode(&sent)
+		var one sentResult
+		json.NewDecoder(r.Body).Decode(&one)
+		sent = append(sent, one)
 		w.WriteHeader(204)
 	}))
 	defer srv.Close()
-	answer(srv.Client(), &Config{Server: srv.URL, Secret: "s"}, call{ID: "1", Tool: "query", Args: json.RawMessage(`{"source":"` + strings.Repeat("ü", 3000) + `","table":"x"}`)})
-	if n := len([]rune(sent.Error)); sent.ID != "1" || n == 0 || n > maxErrorText {
-		t.Fatalf("Nr. %q, Meldung mit %d Zeichen", sent.ID, n)
+	answer(srv.Client(), &Config{Server: srv.URL, Secret: "s"}, call{ID: "1", Tool: tool, Args: json.RawMessage(args)})
+	if len(sent) != 1 || sent[0].ID != "1" {
+		t.Fatalf("%d Antworten: %+v", len(sent), sent)
+	}
+	return sent[0]
+}
+
+func TestLongProblemsStillReachReplado(t *testing.T) {
+	defer useAppDir(t)()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	writeFile(t, dir+"/KUNDEN.DBF", customers("Hans Meier").encode())
+	source := releasedSource(t, dir)
+	sent := answered(t, "query", `{"source":"`+source+`","table":"`+strings.Repeat("ü", 3000)+`"}`)
+	if n := len([]rune(sent.Error)); n != maxErrorText || !strings.HasPrefix(sent.Error, "Tabelle ") {
+		t.Fatalf("Meldung mit %d Zeichen", n)
+	}
+}
+
+func TestUnsendableValuesBecomeAMessage(t *testing.T) {
+	if _, err := sendable(map[string]interface{}{"rows": math.Inf(1)}); err == nil {
+		t.Error("ein nicht übertragbares Ergebnis gilt als gesendet")
+	}
+	if b, err := sendable(map[string]interface{}{"rows": 1.5}); err != nil || string(b) != `{"rows":1.5}` {
+		t.Errorf("%s %v", b, err)
+	}
+}
+
+func TestRemovedFolderIsNoLongerRead(t *testing.T) {
+	defer useAppDir(t)()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	writeFile(t, dir+"/KUNDEN.DBF", customers("Hans Meier").encode())
+	source := releasedSource(t, dir)
+	args := `{"source":"` + source + `","text":"Meier"}`
+	if sent := answered(t, "search", args); !strings.Contains(string(sent.Result), "Hans Meier") {
+		t.Fatalf("freigegeben: %+v", sent)
+	}
+	remove := func() {
+		if _, err := updateConfig(func(c *Config) error { removeFolder(c, dir); return nil }); err != nil {
+			t.Error(err)
+		}
+	}
+	defer withoutCache()()
+	removed := false
+	readAt = func(f *os.File, p []byte, off int64) (int, error) {
+		if !removed {
+			removed = true
+			remove()
+		}
+		return f.ReadAt(p, off)
+	}
+	defer func() { readAt = (*os.File).ReadAt }()
+	tableCache.expire(filepath.Join(dir, "KUNDEN.DBF"), tableCache.lastID)
+	if sent := answered(t, "search", args); !removed || sent.Error == "" || sent.Result != nil {
+		t.Errorf("während des Lesens entfernt (%v): %+v", removed, sent)
+	}
+	if sent := answered(t, "search", args); !strings.Contains(sent.Error, "nicht mehr freigegeben") || sent.Result != nil {
+		t.Errorf("vorher entfernt: %+v", sent)
+	}
+	for _, e := range readProtocol(2) {
+		if e.Rows != 0 || e.Error == "" {
+			t.Errorf("Protokoll: %+v", e)
+		}
+	}
+	if err := os.Remove(configPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(configPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if sent := answered(t, "search", args); !strings.Contains(sent.Error, "lassen sich gerade nicht lesen") || sent.Result != nil {
+		t.Errorf("ohne lesbare Einstellungen: %+v", sent)
 	}
 }
 
@@ -367,10 +455,7 @@ func TestPartlyReadSearchIsNotedInTheProtocol(t *testing.T) {
 	defer os.RemoveAll(dir)
 	writeFile(t, dir+"/KUNDEN.DBF", customers("Hans Meier").encode())
 	writeFile(t, dir+"/DEFEKT.DBF", halfOf(customers("x", "y", "z")))
-	source := sourceIn(t, dir)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
-	defer srv.Close()
-	answer(srv.Client(), &Config{Server: srv.URL, Secret: "s"}, call{ID: "1", Tool: "search", Args: json.RawMessage(`{"source":"` + source + `","text":"Meier"}`)})
+	answered(t, "search", `{"source":"`+releasedSource(t, dir)+`","text":"Meier"}`)
 	if e := readProtocol(1)[0]; e.Rows != 1 || !strings.HasPrefix(e.Error, "Tabelle DEFEKT: nur ") {
 		t.Fatalf("%+v", e)
 	}

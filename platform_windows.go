@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -51,6 +52,51 @@ func systemDirs() []string {
 		dir = `C:\Windows`
 	}
 	return []string{dir}
+}
+
+func userFolders() []string {
+	if public := os.Getenv("PUBLIC"); public != "" {
+		return []string{filepath.Dir(public)}
+	}
+	return []string{`C:\Users`}
+}
+
+func localForm(path string) string {
+	for _, device := range []string{`\\?\`, `\\.\`} {
+		if strings.HasPrefix(strings.ToUpper(path), device+`UNC\`) {
+			path = `\\` + path[len(device+`UNC\`):]
+		}
+		path = strings.TrimPrefix(path, device)
+	}
+	volume := filepath.VolumeName(path)
+	share := strings.ToUpper(volume[strings.LastIndex(volume, `\`)+1:])
+	rest := path[len(volume):]
+	switch {
+	case !isNetworkShare(volume) || !strings.HasSuffix(share, "$"):
+		return path
+	case share == "ADMIN$":
+		return systemDirs()[0] + rest
+	case len(share) == len("C$"):
+		return share[:1] + ":" + nonEmpty(rest, `\`)
+	}
+	return path
+}
+
+func shareBehindDrive(path string) string {
+	volume := filepath.VolumeName(path)
+	if len(volume) != len("Z:") || !isWholeDrive(path) || procGetConnection.Find() != nil {
+		return path
+	}
+	drive, err := syscall.UTF16PtrFromString(volume)
+	if err != nil {
+		return path
+	}
+	share := make([]uint16, longestPath)
+	length := uint32(len(share))
+	if r, _, _ := procGetConnection.Call(uintptr(unsafe.Pointer(drive)), uintptr(unsafe.Pointer(&share[0])), uintptr(unsafe.Pointer(&length))); r != 0 {
+		return path
+	}
+	return cleanPath(syscall.UTF16ToString(share))
 }
 
 func browseRoots() []string { return defaultRoots() }

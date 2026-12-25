@@ -139,6 +139,10 @@ func scanFolders(roots []string) ([]*Source, []string) {
 				}
 				return nil
 			}
+			if p == root && fi.Mode()&os.ModeSymlink != 0 {
+				missed = append(missed, p)
+				return nil
+			}
 			if fi.IsDir() {
 				n := strings.ToLower(fi.Name())
 				if p != root && (skipDirs[n] || strings.HasPrefix(n, ".")) {

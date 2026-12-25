@@ -428,7 +428,7 @@ func (s *scanner) ensure(c *Config, force bool) {
 		if len(paths) > 0 {
 			st.ScannedAt = time.Now().Format(time.RFC3339)
 		}
-		st.Sources, st.Unreadable = len(found), listed(missed)
+		st.Sources, st.Unreadable = len(found), missedByName(missed)
 	})
 	if len(paths) > 0 {
 		s.note(asked, len(found), len(paths), missed)
@@ -448,7 +448,7 @@ func nextScan(last time.Duration, missed bool) time.Duration {
 func (s *scanner) note(asked bool, sources, folders int, missed []string) {
 	e := Entry{Kind: "einlesen", Text: plural(sources, "Datenbank", "Datenbanken") + " in " + plural(folders, "Ordner", "Ordnern")}
 	if len(missed) > 0 {
-		e.Error = "Nicht lesbar: " + strings.Join(listed(missed), ", ")
+		e.Error = "Nicht lesbar: " + strings.Join(missedByName(missed), ", ")
 	}
 	if !asked && e == s.noted {
 		return
@@ -536,21 +536,18 @@ func answer(cl *http.Client, c *Config, k call) {
 	}
 	json.Unmarshal(k.Args, &a)
 	out := map[string]interface{}{"id": k.ID}
-	var res interface{}
-	var err error
-	if k.Tool == "list_sources" || !toolAllowed(k.Tool) {
-		err = errf("Dieses Werkzeug ist über Replado nicht freigegeben")
-	} else {
-		res, err = safeCall(k.Tool, k.Args)
+	e := Entry{Kind: "abfrage", Tool: k.Tool, Source: a.Source, Table: a.Table}
+	res, err := releasedCall(k, a.Source)
+	if err == nil {
+		out["result"], err = sendable(res)
 	}
-	e := Entry{Kind: "abfrage", Tool: k.Tool, Source: a.Source, Table: a.Table, Ms: int64(time.Since(t) / time.Millisecond)}
 	if err != nil {
 		e.Error = shortened(err.Error(), maxErrorText)
 		out["error"] = e.Error
 	} else {
-		out["result"] = res
 		e.Rows, e.Error = rowsOf(res), problemsOf(res)
 	}
+	e.Ms = int64(time.Since(t) / time.Millisecond)
 	record(e)
 	for i := 0; i < 3; i++ {
 		perr := post(cl, c.Server+"/api/connector/v1/result", c.Secret, out, nil)
@@ -560,6 +557,41 @@ func answer(cl *http.Client, c *Config, k call) {
 		log.Printf("Ergebnis %s: %v", k.ID, perr)
 		time.Sleep(2 * time.Second)
 	}
+}
+
+func releasedCall(k call, source string) (interface{}, error) {
+	if !toolAllowed(k.Tool) {
+		return nil, errf("Dieses Werkzeug ist über Replado nicht freigegeben")
+	}
+	if err := checkRelease(source); err != nil {
+		return nil, err
+	}
+	res, err := safeCall(k.Tool, k.Args)
+	if err != nil {
+		return nil, err
+	}
+	return res, checkRelease(source)
+}
+
+func checkRelease(source string) error {
+	c, err := readConfig()
+	if err != nil {
+		return err
+	}
+	setRoots(c.confirmedPaths())
+	if findSource(source) == nil {
+		return errf("Diese Datenbank ist auf dem Rechner nicht oder nicht mehr freigegeben")
+	}
+	return nil
+}
+
+func sendable(res interface{}) (json.RawMessage, error) {
+	b, err := json.Marshal(res)
+	if err != nil {
+		log.Printf("Ergebnis: %v", err)
+		return nil, errf("Das Ergebnis enthält Werte, die sich nicht übertragen lassen")
+	}
+	return b, nil
 }
 
 func problemsOf(res interface{}) string {

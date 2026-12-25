@@ -9,7 +9,9 @@ einzelne Fragen und liest dabei nur.
 
 - **Nur lesen.** Der Connector öffnet Dateien nur zum Lesen und ändert nichts.
 - **Nur freigegebene Ordner.** Er durchsucht nicht den ganzen Rechner, sondern nur die Ordner, die ein
-  Administrator ausgewählt hat. Laufwerke, der Benutzerordner und Systemordner lassen sich nicht freigeben.
+  Administrator ausgewählt hat. Ganze Laufwerke, Benutzer- und Systemordner und Ordner, die sie enthalten, lassen sich
+  nicht freigeben, eine Freigabe auf einem anderen Rechner wie `\\Server\Topfakt` schon. Verknüpfungen in einem
+  freigegebenen Ordner folgt der Connector nicht. Eine entfernte Freigabe gilt schon für die nächste Antwort nicht mehr.
 - **Bestätigung je Ordner.** Vor der Freigabe zeigt der Connector, was er im Ordner gefunden hat. Der
   Administrator bestätigt mit einem Haken, dass die Lizenz der Software das Auslesen durch ein anderes Programm
   erlaubt. Text, Zeitpunkt und Person speichert Replado.
@@ -93,8 +95,8 @@ anmeldet, übernimmt die Windows-Aufgabenplanung den Start:
 
 Meldet sich später jemand an, bleibt es bei dem einen Connector, ein zweiter beendet sich sofort. Das Symbol neben der
 Uhr fehlt dann, die Einrichtung öffnet sich weiter über das Startmenü. Liegen die Daten auf einem anderen Rechner, den
-Ordner als `\\Server\Freigabe` freigeben. Verbundene Netzlaufwerke wie `Z:` gibt es ohne Anmeldung nicht. Wer den
-Connector später entfernt, löscht zuerst diese Aufgabe.
+Ordner als `\\Server\Freigabe` freigeben. Verbundene Netzlaufwerke wie `Z:` gibt es ohne Anmeldung nicht. Wer `Z:\` selbst
+auswählt, gibt deshalb die Freigabe dahinter frei. Wer den Connector später entfernt, löscht zuerst diese Aufgabe.
 
 ## Formate
 

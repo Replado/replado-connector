@@ -266,6 +266,19 @@ type dirEntry struct {
 	Path string `json:"path"`
 }
 
+func linksToFolder(fi os.FileInfo, path string) bool {
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	return err == nil || err == io.EOF
+}
+
 func listDirs(p string) (interface{}, error) {
 	if strings.TrimSpace(p) == "" {
 		var out []dirEntry
@@ -283,10 +296,11 @@ func listDirs(p string) (interface{}, error) {
 	}
 	out := []dirEntry{}
 	for _, fi := range infos {
-		if !fi.IsDir() || strings.HasPrefix(fi.Name(), ".") || fi.Mode()&os.ModeSymlink != 0 {
+		path := filepath.Join(clean, fi.Name())
+		if strings.HasPrefix(fi.Name(), ".") || !fi.IsDir() && !linksToFolder(fi, path) {
 			continue
 		}
-		out = append(out, dirEntry{Name: fi.Name(), Path: filepath.Join(clean, fi.Name())})
+		out = append(out, dirEntry{Name: fi.Name(), Path: path})
 		if len(out) >= maxDirEntries {
 			break
 		}
