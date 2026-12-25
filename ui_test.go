@@ -100,3 +100,23 @@ func TestUIPageHasTabsAndKeepsTheSetupApart(t *testing.T) {
 		t.Error("Die alten nummerierten Schritte sind noch da")
 	}
 }
+
+func TestPageOffersANewLoginAndTheAutomaticStart(t *testing.T) {
+	for _, want := range []string{`id="login-notice"`, `id="relogin"`, `id="cancel-login"`, `id="unreadable"`, `id="autostart-text"`, `id="autostart-steps"`} {
+		if !strings.Contains(uiHTML, want) {
+			t.Errorf("Seite enthält %s nicht", want)
+		}
+	}
+	defer useAppDir(t)()
+	signedInConfig(t, "/daten")
+	writeStatus(func(st *Status) { st.Rejected, st.LastError = true, "abgelehnt" })
+	rec := callUI(&uiServer{token: newToken(), origin: "http://127.0.0.1:1234"}, "/api/state", nil)
+	var state struct {
+		Connected bool      `json:"connected"`
+		Autostart autostart `json:"autostart"`
+		Status    Status    `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil || !state.Connected || !state.Status.Rejected || state.Autostart.Text == "" {
+		t.Errorf("%+v %v", state, err)
+	}
+}

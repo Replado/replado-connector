@@ -245,6 +245,7 @@ func (u *uiServer) state() map[string]interface{} {
 		"account":      c.Account,
 		"connected":    c.Secret != "",
 		"notice":       signInNotice(c, err),
+		"autostart":    autostartState(),
 		"folders":      folders,
 		"status":       st,
 		"rescan_at":    c.RescanAt,

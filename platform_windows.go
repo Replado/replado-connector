@@ -57,10 +57,7 @@ func openBrowser(url string) error {
 
 func startsItself() bool { return false }
 
-func appDir() string {
-	if dir := os.Getenv("REPLADO_CONNECTOR_DIR"); dir != "" {
-		return dir
-	}
+func userDir() string {
 	base := os.Getenv("LOCALAPPDATA")
 	if base == "" {
 		base = os.Getenv("APPDATA")
@@ -184,6 +181,22 @@ func setAutostart(exe string) error {
 }
 
 func removeAutostart() { run("reg", "delete", runKey, "/v", "ReplaDoConnector", "/f") }
+
+func autostartState() autostart {
+	return autostart{
+		Text: "Der Connector startet, sobald Sie sich an Windows anmelden.",
+		More: "Ohne Anmeldung starten, etwa auf einem Server",
+		Steps: []string{
+			"Öffnen Sie in Windows die „Aufgabenplanung“ und klicken Sie rechts auf „Aufgabe erstellen“.",
+			"Allgemein: Name „Replado Connector“ eintragen und „Unabhängig von der Benutzeranmeldung ausführen“ wählen. Das Benutzerkonto bleibt, wie es ist.",
+			"Trigger: „Neu“ und dann „Beim Start“ wählen.",
+			"Aktionen: „Neu“, als Programm " + installedTarget() + " und als Argument serve eintragen.",
+			"Einstellungen: den Haken entfernen, der die Aufgabe nach 3 Tagen beendet.",
+			"Mit OK speichern und Ihr Windows-Kennwort eingeben.",
+		},
+		Hint: "Liegen die Daten auf einem anderen Rechner, geben Sie den Ordner dann als \\\\Server\\Freigabe frei. Verbundene Netzlaufwerke wie Z: gibt es ohne Anmeldung nicht.",
+	}
+}
 
 func stopRunning() {
 	run("taskkill", "/F", "/IM", exeName(), "/FI", "PID ne "+strconv.Itoa(os.Getpid()))

@@ -128,7 +128,7 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 		if hasFlag(rest, "--ohne-dienst") {
 			return nil
 		}
-		return ensureInstalled()
+		return installAndTell(out)
 	case "logout":
 		return logout(httpClient(30 * time.Second))
 	case "status":
@@ -149,6 +149,7 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 		for _, p := range st.Unreadable {
 			fmt.Fprintln(out, "Nicht lesbar:", p)
 		}
+		autostartState().print(out, false)
 		return nil
 	case "folders":
 		c, err := readConfig()
@@ -208,7 +209,7 @@ func runCommand(args []string, out io.Writer, in io.Reader) error {
 		}
 		return nil
 	case "install":
-		return ensureInstalled()
+		return installAndTell(out)
 	case "uninstall":
 		logout(httpClient(30 * time.Second))
 		return uninstall()
@@ -266,6 +267,14 @@ func nonEmpty(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+func installAndTell(out io.Writer) error {
+	if err := ensureInstalled(); err != nil {
+		return err
+	}
+	autostartState().print(out, true)
+	return nil
 }
 
 func ensureInstalled() error {

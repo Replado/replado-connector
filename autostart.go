@@ -1,0 +1,59 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type autostart struct {
+	Text  string   `json:"text"`
+	Alert bool     `json:"alert"`
+	More  string   `json:"more,omitempty"`
+	Steps []string `json:"steps,omitempty"`
+	Hint  string   `json:"hint,omitempty"`
+}
+
+func (a autostart) print(out io.Writer, detailed bool) {
+	fmt.Fprintln(out, a.Text)
+	if len(a.Steps) == 0 || !detailed && !a.Alert {
+		return
+	}
+	fmt.Fprintln(out, a.More+":")
+	for _, step := range a.Steps {
+		fmt.Fprintln(out, "  "+step)
+	}
+	if a.Hint != "" {
+		fmt.Fprintln(out, a.Hint)
+	}
+}
+
+var ownDir = programDir()
+
+func programDir() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return installationOf(self)
+}
+
+func installationOf(program string) string {
+	dir := filepath.Dir(program)
+	if !strings.EqualFold(filepath.Base(program), exeName()) || !fileExists(filepath.Join(dir, "connector.json")) {
+		return ""
+	}
+	return dir
+}
+
+func appDir() string {
+	if dir := os.Getenv("REPLADO_CONNECTOR_DIR"); dir != "" {
+		return dir
+	}
+	if ownDir != "" {
+		return ownDir
+	}
+	return userDir()
+}

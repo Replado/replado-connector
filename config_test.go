@@ -6,6 +6,7 @@ import (
 	"io/ioutil"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -253,5 +254,21 @@ func TestSecondInstanceIsRefusedAcrossProcesses(t *testing.T) {
 	}
 	if b, err := ioutil.ReadFile(pidPath()); err != nil || string(b) != strconv.Itoa(os.Getpid()) {
 		t.Fatalf("%q %v", b, err)
+	}
+}
+
+func TestInstalledProgramFindsItsSettingsNextToItself(t *testing.T) {
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	program := filepath.Join(dir, exeName())
+	if got := installationOf(program); got != "" {
+		t.Errorf("ohne Einstellungen: %q", got)
+	}
+	writeFile(t, filepath.Join(dir, "connector.json"), []byte("{}"))
+	if got := installationOf(program); got != dir {
+		t.Errorf("installiert: %q", got)
+	}
+	if got := installationOf(filepath.Join(dir, "anderes-programm")); got != "" {
+		t.Errorf("anderes Programm: %q", got)
 	}
 }

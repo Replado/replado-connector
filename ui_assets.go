@@ -41,7 +41,7 @@ const uiHTML = `<!doctype html>
   </div>
 
   <div id="view-overview" class="view" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1" hidden>
-    <p id="installed" class="notice" role="status" hidden>Der Replado Connector ist jetzt auf diesem Rechner installiert und startet automatisch mit. Die heruntergeladene Datei wird nicht mehr gebraucht und kann gelöscht werden.</p>
+    <p id="installed" class="notice" role="status" hidden>Der Replado Connector ist jetzt auf diesem Rechner installiert. Die heruntergeladene Datei wird nicht mehr gebraucht und kann gelöscht werden.</p>
     <div id="first-folder" class="card highlight" hidden>
       <h2>Nächster Schritt: Ordner freigeben</h2>
       <p>Geben Sie den Datenordner Ihrer Software frei. Erst dann kann Replado dort nachsehen.</p>
@@ -59,6 +59,14 @@ const uiHTML = `<!doctype html>
       <p id="unreadable" class="alert" hidden></p>
       <p id="folder-summary" class="muted"></p>
       <button type="button" id="rescan" class="secondary">Jetzt neu einlesen</button>
+    </div>
+    <div class="card">
+      <h2>Automatischer Start</h2>
+      <p id="autostart-text"></p>
+      <button type="button" id="autostart-more" class="link" aria-expanded="false" aria-controls="autostart-steps" hidden></button>
+      <p id="autostart-intro" hidden></p>
+      <ol id="autostart-steps" hidden></ol>
+      <p id="autostart-hint" class="small muted" hidden></p>
     </div>
     <p class="footer-actions"><button type="button" id="logout" class="link">Abmelden und Verbindung trennen</button></p>
   </div>
@@ -181,6 +189,8 @@ button.wide { width: 100%; margin: 10px 0 0; }
 button[disabled] { opacity: 0.5; cursor: default; }
 .actions { margin-top: 8px; }
 .footer-actions { text-align: right; }
+.steps { margin: 4px 0 0; padding-left: 24px; }
+.steps li { margin-bottom: 8px; word-wrap: break-word; }
 .list { list-style: none; padding: 0; margin: 0; }
 .list li { padding: 12px 0; border-bottom: 1px solid #e9ece7; overflow: hidden; }
 .list li:last-child { border-bottom: 0; }
@@ -303,6 +313,7 @@ const uiJS = `(function () {
   var logLimit = PAGE;
   var relogin = false;
   var loginOpen = false;
+  var stepsOpen = false;
   try { view = window.sessionStorage.getItem('replado-view') || 'overview'; } catch (e) {}
 
   function show(node, visible) {
@@ -399,6 +410,24 @@ const uiJS = `(function () {
     }
   }
 
+  function showAutostart(a) {
+    var steps = a.steps || [];
+    var open = steps.length > 0 && (a.alert || stepsOpen);
+    setText($('autostart-text'), a.text);
+    $('autostart-text').className = a.alert ? 'alert' : '';
+    show($('autostart-more'), steps.length > 0 && !a.alert);
+    setText($('autostart-more'), a.more);
+    $('autostart-more').setAttribute('aria-expanded', open ? 'true' : 'false');
+    show($('autostart-intro'), !!a.alert && steps.length > 0);
+    setText($('autostart-intro'), a.more + ':');
+    show($('autostart-steps'), open);
+    show($('autostart-hint'), open && !!a.hint);
+    setText($('autostart-hint'), a.hint);
+    $('autostart-steps').className = steps.length > 1 ? 'steps' : 'list mono';
+    setText($('autostart-steps'), '');
+    each(steps, function (step) { $('autostart-steps').appendChild(el('li', step)); });
+  }
+
   function setPill(text, kind) {
     setText($('pill'), text);
     $('pill').className = 'pill' + (kind ? ' ' + kind : '');
@@ -431,6 +460,7 @@ const uiJS = `(function () {
     if (s.connected) {
       setText($('connected-text'), 'Angemeldet bei ' + s.server + ' als ' + s.account + '.');
       showContact(st);
+      showAutostart(s.autostart);
     }
     show($('first-folder'), s.connected && !folders.length);
     setText($('folder-count'), folders.length ? String(folders.length) : '');
@@ -619,6 +649,7 @@ const uiJS = `(function () {
     $('logout').onclick = function () { run('logout'); };
     $('relogin').onclick = function () { askLogin(true); };
     $('cancel-login').onclick = function () { askLogin(false); };
+    $('autostart-more').onclick = function () { stepsOpen = !stepsOpen; showAutostart(state.autostart); };
     $('first-folder-button').onclick = openAdd;
     $('open-add').onclick = openAdd;
     $('close-add').onclick = closeAdd;

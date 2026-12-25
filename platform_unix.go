@@ -4,11 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io/ioutil"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,14 +19,13 @@ import (
 
 const launchLabel = "com.replado.connector"
 
+var processDir = "/proc"
+
 func exeName() string { return "replado-connector" }
 
 func homeDir() string { return os.Getenv("HOME") }
 
-func appDir() string {
-	if dir := os.Getenv("REPLADO_CONNECTOR_DIR"); dir != "" {
-		return dir
-	}
+func userDir() string {
 	if runtime.GOOS == "darwin" {
 		return filepath.Join(homeDir(), "Library", "Application Support", "Replado")
 	}
@@ -99,7 +100,7 @@ func osVersion() string {
 	return "Linux"
 }
 
-func hideWindow(c *exec.Cmd) {}
+func hideWindow(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
 func openBrowser(url string) error {
 	if runtime.GOOS == "darwin" {
@@ -156,42 +157,162 @@ func hasSystemdUser() bool {
 	return exec.Command("systemctl", "--user", "show-environment").Run() == nil
 }
 
+func hasScreen() bool { return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" }
+
+func writeEntry(path, content string) error {
+	os.MkdirAll(filepath.Dir(path), 0755)
+	return ioutil.WriteFile(path, []byte(content), 0644)
+}
+
 func setAutostart(exe string) error {
-	if runtime.GOOS == "darwin" {
-		p := launchAgentPath()
-		os.MkdirAll(filepath.Dir(p), 0755)
-		if err := ioutil.WriteFile(p, []byte(launchAgent(exe)), 0644); err != nil {
-			return err
-		}
-		exec.Command("launchctl", "unload", p).Run()
-		return exec.Command("launchctl", "load", "-w", p).Run()
+	if runtime.GOOS != "darwin" {
+		return setLinuxAutostart(exe)
 	}
-	if hasSystemdUser() {
-		p := systemdUnitPath()
-		os.MkdirAll(filepath.Dir(p), 0755)
-		if err := ioutil.WriteFile(p, []byte(systemdUnit(exe)), 0644); err != nil {
-			return err
-		}
-		exec.Command("systemctl", "--user", "daemon-reload").Run()
-		return exec.Command("systemctl", "--user", "enable", "--now", "replado-connector.service").Run()
+	p := launchAgentPath()
+	if err := writeEntry(p, launchAgent(exe)); err != nil {
+		return err
 	}
-	p := desktopAutostartPath()
-	os.MkdirAll(filepath.Dir(p), 0755)
-	return ioutil.WriteFile(p, []byte("[Desktop Entry]\nType=Application\nName=Replado Connector\nExec=\""+exe+"\" serve\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"), 0644)
+	exec.Command("launchctl", "unload", p).Run()
+	return exec.Command("launchctl", "load", "-w", p).Run()
+}
+
+func setLinuxAutostart(exe string) error {
+	systemd := hasSystemdUser()
+	if !systemd && hasScreen() {
+		return writeEntry(desktopAutostartPath(), "[Desktop Entry]\nType=Application\nName=Replado Connector\nExec=\""+exe+"\" serve\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+	}
+	if !systemd {
+		setCron(cronLine(exe))
+		return nil
+	}
+	if err := writeEntry(systemdUnitPath(), systemdUnit(exe)); err != nil {
+		return err
+	}
+	exec.Command("systemctl", "--user", "daemon-reload").Run()
+	if !hasScreen() {
+		exec.Command("loginctl", "enable-linger", userID(), "--no-ask-password").Run()
+	}
+	return exec.Command("systemctl", "--user", "enable", "--now", "replado-connector.service").Run()
 }
 
 func removeAutostart() {
-	if runtime.GOOS == "darwin" {
-		exec.Command("launchctl", "unload", launchAgentPath()).Run()
-		os.Remove(launchAgentPath())
+	if runtime.GOOS != "darwin" {
+		removeLinuxAutostart()
 		return
 	}
-	if _, err := os.Stat(systemdUnitPath()); err == nil {
+	exec.Command("launchctl", "unload", launchAgentPath()).Run()
+	os.Remove(launchAgentPath())
+}
+
+func removeLinuxAutostart() {
+	if fileExists(systemdUnitPath()) {
 		exec.Command("systemctl", "--user", "disable", "--now", "replado-connector.service").Run()
 		os.Remove(systemdUnitPath())
 		exec.Command("systemctl", "--user", "daemon-reload").Run()
 	}
 	os.Remove(desktopAutostartPath())
+	setCron()
+}
+
+func userID() string { return strconv.Itoa(os.Getuid()) }
+
+func lingers() bool {
+	out, _ := exec.Command("loginctl", "show-user", userID(), "--property=Linger").Output()
+	return strings.TrimSpace(string(out)) == "Linger=yes"
+}
+
+func autostartState() autostart {
+	if runtime.GOOS == "darwin" {
+		return autostart{Text: "Der Connector startet, sobald Sie sich an diesem Mac anmelden."}
+	}
+	return linuxAutostartState(installedTarget())
+}
+
+func linuxAutostartState(exe string) autostart {
+	unit := fileExists(systemdUnitPath())
+	switch {
+	case unit && lingers(), !unit && cronStarts(exe):
+		return autostart{Text: "Der Connector startet mit dem Rechner, auch wenn niemand angemeldet ist."}
+	case unit:
+		return autostart{
+			Text:  "Der Connector läuft nur, solange Sie an diesem Rechner angemeldet sind.",
+			Alert: !hasScreen(),
+			More:  "Damit er immer läuft, geben Sie einmal diesen Befehl ein",
+			Steps: []string{"sudo loginctl enable-linger " + nonEmpty(os.Getenv("USER"), userID())},
+		}
+	case fileExists(desktopAutostartPath()):
+		return autostart{Text: "Der Connector startet, sobald Sie sich an diesem Rechner anmelden."}
+	}
+	return autostart{
+		Text:  "Nach einem Neustart des Rechners startet der Connector nicht von selbst.",
+		Alert: true,
+		More:  "Bitte richten Sie ein, dass beim Hochfahren dieser Befehl läuft",
+		Steps: []string{shellQuoted(exe) + " serve"},
+	}
+}
+
+func shellQuoted(s string) string { return "'" + strings.Replace(s, "'", `'\''`, -1) + "'" }
+
+func cronLine(exe string) string {
+	return "@reboot " + strings.Replace(shellQuoted(exe), "%", `\%`, -1) + " serve"
+}
+
+func readCron() ([]string, error) {
+	var out, problem bytes.Buffer
+	c := exec.Command("crontab", "-l")
+	c.Env = append(os.Environ(), "LC_ALL=C")
+	c.Stdout, c.Stderr = &out, &problem
+	err := c.Run()
+	text := strings.ToLower(problem.String())
+	if err != nil && !strings.Contains(text, "no crontab") && !strings.Contains(text, "no such file") {
+		return nil, err
+	}
+	if err != nil || out.Len() == 0 {
+		return nil, nil
+	}
+	return strings.Split(strings.TrimRight(out.String(), "\n"), "\n"), nil
+}
+
+func setCron(ours ...string) error {
+	before, err := readCron()
+	if err != nil {
+		return err
+	}
+	var after []string
+	for _, line := range before {
+		if !strings.HasPrefix(line, "@reboot ") || !strings.HasSuffix(line, exeName()+"' serve") {
+			after = append(after, line)
+		}
+	}
+	after = append(after, ours...)
+	if reflect.DeepEqual(after, before) {
+		return nil
+	}
+	c := exec.Command("crontab", "-")
+	c.Stdin = strings.NewReader(strings.Join(append(after, ""), "\n"))
+	return c.Run()
+}
+
+func cronStarts(exe string) bool {
+	lines, _ := readCron()
+	for _, line := range lines {
+		if line == cronLine(exe) {
+			return cronRuns()
+		}
+	}
+	return false
+}
+
+func cronRuns() bool {
+	names, _ := filepath.Glob(filepath.Join(processDir, "[0-9]*", "comm"))
+	for _, name := range names {
+		b, _ := ioutil.ReadFile(name)
+		switch strings.TrimSpace(string(b)) {
+		case "cron", "crond", "fcron":
+			return true
+		}
+	}
+	return false
 }
 
 func stopRunning() {
@@ -212,8 +333,7 @@ func startsItself() bool {
 	if runtime.GOOS == "darwin" {
 		return true
 	}
-	_, err := os.Stat(systemdUnitPath())
-	return err == nil
+	return fileExists(systemdUnitPath()) && hasSystemdUser()
 }
 
 func keepOld(program, old string) error {
