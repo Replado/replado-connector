@@ -366,13 +366,12 @@ func TestPartlyReadSearchIsNotedInTheProtocol(t *testing.T) {
 	dir := tempDir(t)
 	defer os.RemoveAll(dir)
 	writeFile(t, dir+"/KUNDEN.DBF", customers("Hans Meier").encode())
-	writeFile(t, dir+"/WEG.DBF", customers("Hans Meier", "x").encode())
+	writeFile(t, dir+"/DEFEKT.DBF", halfOf(customers("x", "y", "z")))
 	source := sourceIn(t, dir)
-	os.Remove(dir + "/WEG.DBF")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
 	defer srv.Close()
 	answer(srv.Client(), &Config{Server: srv.URL, Secret: "s"}, call{ID: "1", Tool: "search", Args: json.RawMessage(`{"source":"` + source + `","text":"Meier"}`)})
-	if e := readProtocol(1)[0]; e.Rows != 1 || e.Error != "Tabelle WEG: die Datei ist nicht mehr da" {
+	if e := readProtocol(1)[0]; e.Rows != 1 || !strings.HasPrefix(e.Error, "Tabelle DEFEKT: nur ") {
 		t.Fatalf("%+v", e)
 	}
 }

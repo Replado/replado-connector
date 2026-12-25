@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -54,6 +55,8 @@ const (
 	problemSlow    = tableProblem("die Zeit reichte nicht, um alles zu lesen")
 	problemDenied  = tableProblem("der Connector darf die Datei nicht lesen")
 	problemCrypted = tableProblem("mit einem Passwort geschützt")
+	problemLinked  = tableProblem("dort liegt nur noch eine Verknüpfung, zur Sicherheit wird sie nicht gelesen")
+	problemChanged = tableProblem("sie wurde während des Lesens geändert, bitte noch einmal versuchen")
 )
 
 func problemIncomplete(read, want int64) error {
@@ -85,7 +88,11 @@ func openProblem(path string, err error) error {
 	if _, gone := os.Stat(filepath.Dir(path)); gone != nil {
 		return problemFolder
 	}
-	return problemOf(err)
+	problem := problemOf(err)
+	if problem == problemMissing {
+		atomic.StoreInt32(&tableGone, 1)
+	}
+	return problem
 }
 
 func withTable(path string, limit timeLimit, use func(t *Table) error) (err error) {
@@ -225,7 +232,10 @@ func number(f float64) interface{} {
 	if r := math.Round(f*1e4) / 1e4; math.Abs(r-f) <= 1e-9 && r != 0 {
 		return r
 	}
-	v, _ := strconv.ParseFloat(strconv.FormatFloat(f, 'g', 15, 64), 64)
+	v, err := strconv.ParseFloat(strconv.FormatFloat(f, 'g', 15, 64), 64)
+	if err != nil {
+		return f
+	}
 	return v
 }
 

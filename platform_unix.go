@@ -15,9 +15,15 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
-const launchLabel = "com.replado.connector"
+const (
+	launchLabel      = "com.replado.connector"
+	systemdUnitName  = "replado-connector.service"
+	darwinPathOfFile = 0x32
+	tcpEstablished   = "01"
+)
 
 var processDir = "/proc"
 
@@ -69,6 +75,30 @@ func fileLocked(err error) bool {
 }
 
 func fileBusy(err error) bool { return fileLocked(err) }
+
+func openWithoutLinks(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+}
+
+func filePath(f *os.File) (string, error) {
+	if runtime.GOOS != "darwin" {
+		return os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd())))
+	}
+	var name [1024]byte
+	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), darwinPathOfFile, uintptr(unsafe.Pointer(&name[0]))); errno != 0 {
+		return "", errno
+	}
+	return string(trimNul(name[:])), nil
+}
+
+func folderPath(dir string) (string, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return filePath(f)
+}
 
 func renameSynced(from, to string) error {
 	if err := os.Rename(from, to); err != nil {

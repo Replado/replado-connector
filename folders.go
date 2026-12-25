@@ -38,6 +38,11 @@ func inside(path, folder string) bool {
 	return strings.HasPrefix(p, f)
 }
 
+func isLink(path string) bool {
+	st, err := os.Lstat(path)
+	return err == nil && st.Mode()&os.ModeSymlink != 0
+}
+
 func isRootLike(p string) bool {
 	clean := filepath.Clean(p)
 	if filepath.Dir(clean) == clean {

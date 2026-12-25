@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -409,11 +410,16 @@ func (s *scanner) ensure(c *Config, force bool) {
 	paths := c.confirmedPaths()
 	key := folderKey(paths)
 	asked := force || key != s.key || c.RescanAt != s.rescanAt
-	if !asked && time.Since(s.at) < s.wait {
+	wait := s.wait
+	if atomic.LoadInt32(&tableGone) != 0 && wait > soonRescan {
+		wait = soonRescan
+	}
+	if !asked && time.Since(s.at) < wait {
 		return
 	}
 	setRoots(paths)
 	s.key, s.rescanAt, s.at = key, c.RescanAt, time.Now()
+	atomic.StoreInt32(&tableGone, 0)
 	found := Scan(paths)
 	missed := getUnreadable()
 	s.wait = nextScan(s.wait, len(missed) > 0)
@@ -444,7 +450,7 @@ func (s *scanner) note(asked bool, sources, folders int, missed []string) {
 	if len(missed) > 0 {
 		e.Error = "Nicht lesbar: " + strings.Join(listed(missed), ", ")
 	}
-	if !asked && e.Error != "" && e == s.noted {
+	if !asked && e == s.noted {
 		return
 	}
 	s.noted = e

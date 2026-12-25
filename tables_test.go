@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io/ioutil"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -316,6 +317,29 @@ func TestParadoxReadsEveryFieldType(t *testing.T) {
 	}
 }
 
+func TestLargestNumberReachesReplado(t *testing.T) {
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	writeFile(t, filepath.Join(dir, "PREISE.DB"), pxFile{fields: []pxField{{"Name", 0x01, 12}, {"BisMenge", 0x06, 8}}, rows: [][]byte{
+		fromHex(t, padded("Hans Meier", 12), "c059000000000000"),
+		fromHex(t, padded("Anna Schmidt", 12), "ffefffffffffffff"),
+	}}.encode())
+	source := sourceIn(t, dir)
+	for tool, args := range map[string]map[string]interface{}{
+		"query":          {"source": source, "table": "PREISE"},
+		"search":         {"source": source, "text": "Schmidt"},
+		"describe_table": {"source": source, "table": "PREISE"},
+	} {
+		res, err := ask(tool, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := json.Marshal(res); err != nil || !strings.Contains(string(b), `"BisMenge":1.7976931348623157e+308`) {
+			t.Errorf("%s: %s %v", tool, b, err)
+		}
+	}
+}
+
 func TestParadoxTimestampsCanBeFiltered(t *testing.T) {
 	dir := tempDir(t)
 	defer os.RemoveAll(dir)
@@ -366,7 +390,7 @@ func TestParadoxVersionsAndBlockSizes(t *testing.T) {
 		f.fields, f.rows = fields, rows
 		path := filepath.Join(dir, name+".DB")
 		writeFile(t, path, f.encode())
-		if info, err := sniffTable(path, soon()); err != nil || info == nil || info.Rows != 500 {
+		if info, err := sniffTable(path, "", soon()); err != nil || info == nil || info.Rows != 500 {
 			t.Errorf("%s nicht erkannt: %+v %v", name, info, err)
 		}
 		got, err := readAll(t, path)
@@ -452,7 +476,8 @@ func TestDBFReadsEveryFieldType(t *testing.T) {
 }
 
 func TestNumbersLoseOnlyNoise(t *testing.T) {
-	for in, want := range map[float64]interface{}{0.1 + 0.2: 0.3, 1234.5600000001: 1234.56, 1.95583: 1.95583, 0.0000123: 0.0000123, 4711: 4711.0, 0: 0.0, 1e17: 1e17} {
+	for in, want := range map[float64]interface{}{0.1 + 0.2: 0.3, 1234.5600000001: 1234.56, 1.95583: 1.95583, 0.0000123: 0.0000123, 4711: 4711.0, 0: 0.0, 1e17: 1e17,
+		math.MaxFloat64: math.MaxFloat64, -math.MaxFloat64: -math.MaxFloat64, math.Inf(1): nil} {
 		if got := number(in); got != want {
 			t.Errorf("%v: %v statt %v", in, got, want)
 		}

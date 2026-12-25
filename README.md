@@ -106,9 +106,19 @@ Connector später entfernt, löscht zuerst diese Aufgabe.
 Der Connector liest Satz für Satz und lädt große Tabellen nie ganz in den Speicher. Bis zu 64 MB kleinerer Tabellen
 hält er zwei Minuten bereit, damit mehrere Fragen hintereinander schnell gehen.
 
+Die alte Software hat Vorrang: Eine Datei ist nur offen, solange er liest, meist weniger als eine Zehntelsekunde am Stück.
+Danach bleibt sie ebenso lange zu, bei knapper Zeit ein Viertel davon. So kommt ein Programm an die Reihe, das eine
+Tabelle zum Reorganisieren allein öffnen will.
+
+Eine Antwort dauert höchstens 25 Sekunden. Kleine Tabellen liest eine Suche zuerst, damit sie den Kunden auch dann findet,
+wenn eine große Tabelle auf einem langsamen Netzlaufwerk nicht in diese Zeit passt. Bei einer sortierten Abfrage, etwa
+nach dem neuesten Beleg, kommt eine Meldung statt eines halben Ergebnisses. Am schnellsten ist der Connector auf dem
+Rechner, auf dem die Daten liegen.
+
 Passt die Satzlänge einer Tabelle nicht zu ihren Feldern, liest er sie nicht, statt falsche Werte zu liefern. Ist eine
-Tabelle beschädigt, gesperrt oder verschwunden, nennt er sie mit Namen und sucht in den übrigen weiter. Ist ein ganzer
-Ordner gerade nicht erreichbar, versucht er es nach einer Minute wieder, danach in größeren Abständen.
+Tabelle beschädigt oder gesperrt, nennt er sie mit Namen und sucht in den übrigen weiter. Hat die alte Software eine
+Hilfstabelle gelöscht, fehlt nichts, und er liest den Ordner nach etwa einer Minute neu ein. Ist ein ganzer Ordner gerade
+nicht erreichbar, versucht er es nach einer Minute wieder, danach in größeren Abständen.
 
 ## Werkzeuge für die KI
 
@@ -118,7 +128,9 @@ darf nicht gesperrt sein, die Tabelle muss es geben, das Limit ist höchstens 50
 dasselbe noch einmal.
 
 Konnte er eine Tabelle nicht oder nicht ganz lesen, steht sie im Ergebnis unter `errors` (Tabelle und Grund). Findet
-eine Suche nichts und war dabei nicht alles lesbar, antwortet er mit einem Fehler statt mit einem leeren Ergebnis.
+eine Suche nach einem Wort nichts und war dabei nicht alles lesbar, antwortet er mit einem Fehler. Bei mehreren Wörtern
+kommt ein leeres Ergebnis mit `errors`, weil Replado dann von selbst jedes Wort einzeln sucht. Eine Abfrage mit `order_by`
+antwortet nur, wenn er die Tabelle ganz lesen konnte.
 
 ## Protokoll zwischen Connector und Replado
 

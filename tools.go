@@ -10,12 +10,14 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	lockPatience = 3 * time.Second
-	callLimit    = 25 * time.Second
-	maxListed    = 5
+	lockPatience   = 3 * time.Second
+	callLimit      = 25 * time.Second
+	maxListed      = 5
+	repladoMinWord = 3
 )
 
 var momentTypes = map[string]bool{"date": true, "time": true, "timestamp": true}
@@ -85,15 +87,22 @@ func readTable(a toolArgs, read func(t *Table, a toolArgs) (map[string]interface
 		return nil, err
 	}
 	var res map[string]interface{}
-	err = withTable(path, newTimeLimit(), func(t *Table) error {
-		found, rows, err := read(t, a)
-		res = found
-		if p, ok := err.(tableProblem); ok && rows > 0 {
-			res["errors"] = map[string]string{t.Name: p.Error()}
-			return nil
-		}
-		return err
-	})
+	limits := newTimeLimit()
+	once := func() error {
+		return withTable(path, limits, func(t *Table) error {
+			found, rows, err := read(t, a)
+			res = found
+			if p, ok := err.(tableProblem); ok && rows > 0 {
+				res["errors"] = map[string]string{t.Name: p.Error()}
+				return nil
+			}
+			return err
+		})
+	}
+	if err = once(); err == problemMissing {
+		time.Sleep(busyWaitMax)
+		err = once()
+	}
 	if p, ok := err.(tableProblem); ok {
 		return nil, errf("Tabelle %s: %s", tableName(path), p)
 	}
@@ -155,11 +164,22 @@ func queryTable(t *Table, a toolArgs) (map[string]interface{}, int64, error) {
 		best.add(key, rec)
 		return true
 	})
+	if err != nil && best.sorted {
+		return nil, 0, unsorted(err, matches)
+	}
 	rows := []map[string]interface{}{}
 	for _, r := range best.rows {
 		rows = append(rows, t.RowMap(r.rec, only))
 	}
 	return map[string]interface{}{"table": t.Name, "matches": matches, "returned": len(rows), "rows": rows}, matches, err
+}
+
+func unsorted(err error, matches int64) error {
+	p, ok := err.(tableProblem)
+	if !ok || matches == 0 {
+		return err
+	}
+	return p + ". Die richtige Reihenfolge steht damit nicht fest"
 }
 
 type selectedRow struct {
@@ -198,6 +218,68 @@ func (s *selection) add(key interface{}, rec []byte) {
 	s.rows[at] = row
 }
 
+type tableSearch struct {
+	words    []string
+	limit    int
+	hits     []map[string]interface{}
+	problems map[string]string
+	gone     []TableInfo
+}
+
+func (f *tableSearch) full() bool { return len(f.hits) >= f.limit }
+
+func (f *tableSearch) read(ti TableInfo, limits timeLimit) error {
+	err := withTable(ti.file, limits, func(t *Table) error {
+		m := newMatcher(t, f.words)
+		return t.Each(func(rec []byte) bool {
+			if m.matches(rec) {
+				f.hits = append(f.hits, map[string]interface{}{"table": t.Name, "row": t.RowMap(rec, nil)})
+			}
+			return !f.full()
+		})
+	})
+	if err != nil {
+		f.problems[ti.Name] = err.Error()
+	}
+	return err
+}
+
+func (f *tableSearch) readAll(tables []TableInfo, limits timeLimit) error {
+	for i, ti := range tables {
+		if f.full() {
+			break
+		}
+		share := limits
+		if i+1 < len(tables) {
+			share = limits.half()
+		}
+		switch f.read(ti, share) {
+		case problemFolder:
+			return problemFolder
+		case problemMissing:
+			f.gone = append(f.gone, ti)
+		}
+	}
+	return nil
+}
+
+func (f *tableSearch) forgetDeleted(tables int, limits timeLimit) {
+	if len(f.gone) > 0 && !f.full() {
+		time.Sleep(busyWaitMax)
+	}
+	missing := 0
+	for _, ti := range f.gone {
+		delete(f.problems, ti.Name)
+		if !f.full() && f.read(ti, limits) == problemMissing {
+			delete(f.problems, ti.Name)
+			missing++
+		}
+	}
+	if missing > 0 && missing == tables {
+		f.problems[f.gone[0].Name] = problemMissing.Error()
+	}
+}
+
 func searchSource(a toolArgs) (interface{}, error) {
 	s := findSource(a.Source)
 	if s == nil {
@@ -211,41 +293,31 @@ func searchSource(a toolArgs) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	limit := clampLimit(a.Limit, 20, 100)
 	limits := newTimeLimit()
-	hits := []map[string]interface{}{}
-	problems := map[string]string{}
-	for _, ti := range tables {
-		if len(hits) >= limit {
-			break
-		}
-		err := withTable(ti.file, limits, func(t *Table) error {
-			m := newMatcher(t, words)
-			return t.Each(func(rec []byte) bool {
-				if m.matches(rec) {
-					hits = append(hits, map[string]interface{}{"table": t.Name, "row": t.RowMap(rec, nil)})
-				}
-				return len(hits) < limit
-			})
-		})
-		if err == problemFolder && len(hits) == 0 {
-			return nil, errf("Der Ordner %s ist gerade nicht erreichbar", s.Path)
-		}
-		if err != nil {
-			problems[ti.Name] = err.Error()
-		}
-		if err == problemFolder {
-			break
+	found := &tableSearch{words: words, limit: clampLimit(a.Limit, 20, 100), hits: []map[string]interface{}{}, problems: map[string]string{}}
+	if found.readAll(tables, limits) == problemFolder && len(found.hits) == 0 {
+		return nil, errf("Der Ordner %s ist gerade nicht erreichbar", s.Path)
+	}
+	if a.Table == "" {
+		found.forgetDeleted(len(tables), limits)
+	}
+	if len(found.problems) == 0 {
+		return map[string]interface{}{"hits": found.hits}, nil
+	}
+	if len(found.hits) == 0 && !searchedWordByWord(a.Text) {
+		return nil, errf("Nichts gefunden, aber nicht alles war lesbar. %s", problemList(found.problems))
+	}
+	return map[string]interface{}{"hits": found.hits, "errors": found.problems}, nil
+}
+
+func searchedWordByWord(text string) bool {
+	words := 0
+	for _, w := range strings.Fields(text) {
+		if utf8.RuneCountInString(w) >= repladoMinWord {
+			words++
 		}
 	}
-	res := map[string]interface{}{"hits": hits}
-	if len(problems) > 0 {
-		if len(hits) == 0 {
-			return nil, errf("Nichts gefunden, aber nicht alles war lesbar. %s", problemList(problems))
-		}
-		res["errors"] = problems
-	}
-	return res, nil
+	return words > 1
 }
 
 func (s *Source) searchable(table string) ([]TableInfo, error) {
@@ -261,6 +333,7 @@ func (s *Source) searchable(table string) ([]TableInfo, error) {
 	if len(out) == 0 {
 		return nil, errf("In dieser Quelle sind alle Tabellen %s", problemCrypted)
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].size < out[j].size })
 	return out, nil
 }
 

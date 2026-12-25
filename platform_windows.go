@@ -16,19 +16,24 @@ var (
 	kernel32             = syscall.NewLazyDLL("kernel32.dll")
 	user32               = syscall.NewLazyDLL("user32.dll")
 	ntdll                = syscall.NewLazyDLL("ntdll.dll")
+	mpr                  = syscall.NewLazyDLL("mpr.dll")
 	procAttachConsole    = kernel32.NewProc("AttachConsole")
 	procGetLogicalDrives = kernel32.NewProc("GetLogicalDrives")
 	procGetDriveType     = kernel32.NewProc("GetDriveTypeW")
 	procLockFileEx       = kernel32.NewProc("LockFileEx")
 	procUnlockFileEx     = kernel32.NewProc("UnlockFileEx")
 	procMoveFileEx       = kernel32.NewProc("MoveFileExW")
+	procFinalPathName    = kernel32.NewProc("GetFinalPathNameByHandleW")
 	procMessageBox       = user32.NewProc("MessageBoxW")
 	procRtlGetVersion    = ntdll.NewProc("RtlGetVersion")
+	procGetConnection    = mpr.NewProc("WNetGetConnectionW")
 )
 
 const (
 	runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 
+	longestPath          = 1024
+	fileNameOpened       = 0x8
 	lockExclusiveNow     = 0x2 | 0x1
 	moveReplaceSynced    = 0x1 | 0x8
 	errorSharing         = syscall.Errno(32)
@@ -118,6 +123,36 @@ func fileLocked(err error) bool {
 }
 
 func fileBusy(err error) bool { return fileLocked(err) || os.IsPermission(err) }
+
+func openWithoutLinks(path string) (*os.File, error) { return os.Open(path) }
+
+func handlePath(h uintptr) (string, error) {
+	if err := procFinalPathName.Find(); err != nil {
+		return "", err
+	}
+	name := make([]uint16, longestPath)
+	n, _, err := procFinalPathName.Call(h, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)), fileNameOpened)
+	if n == 0 || n >= uintptr(len(name)) {
+		return "", err
+	}
+	return syscall.UTF16ToString(name[:n]), nil
+}
+
+func filePath(f *os.File) (string, error) { return handlePath(f.Fd()) }
+
+func folderPath(dir string) (string, error) {
+	name, err := syscall.UTF16PtrFromString(dir)
+	if err != nil {
+		return "", err
+	}
+	const share = syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE | syscall.FILE_SHARE_DELETE
+	h, err := syscall.CreateFile(name, 0, share, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.CloseHandle(h)
+	return handlePath(uintptr(h))
+}
 
 func renameSynced(from, to string) error {
 	source, err := syscall.UTF16PtrFromString(from)

@@ -12,7 +12,12 @@ const (
 	cacheFor     = 2 * time.Minute
 	readAheadMin = 64 << 10
 	readAheadMax = 1 << 20
+	mostHalvings = 2
+	openAtMost   = 100 * time.Millisecond
+	inGoodTime   = 0.8
 )
+
+var readAt = (*os.File).ReadAt
 
 type timeLimit struct {
 	locks time.Time
@@ -24,40 +29,44 @@ func newTimeLimit() timeLimit {
 	return timeLimit{locks: now.Add(lockPatience), end: now.Add(callLimit)}
 }
 
+func (l timeLimit) half() timeLimit {
+	l.end = l.end.Add(-time.Until(l.end) / 2)
+	return l
+}
+
 type tableData struct {
-	file  *os.File
-	size  int64
-	limit timeLimit
-	buf   []byte
-	start int64
-	ahead int
+	path   string
+	folder string
+	known  os.FileInfo
+	size   int64
+	limit  timeLimit
+	file   *os.File
+	opened time.Time
+	free   time.Time
+	began  time.Time
+	done   int64
+	halved uint
+	buf    []byte
+	shared bool
+	start  int64
+	ahead  int
 }
 
 func openTableData(path string, limit timeLimit) (*tableData, error) {
-	d := &tableData{limit: limit}
-	err := whileBusy(limit.locks, func() (err error) {
-		d.file, err = os.Open(path)
-		return err
-	})
+	st, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	st, err := d.file.Stat()
-	if err != nil {
-		d.close()
+	if !st.Mode().IsRegular() {
+		return nil, problemLinked
+	}
+	d := &tableData{path: path, size: st.Size(), limit: limit, began: time.Now()}
+	content, _, err := tableCache.get(path, st, d.all)
+	d.close()
+	if err != nil && err != problemSlow {
 		return nil, err
 	}
-	d.size = st.Size()
-	content, cached, err := tableCache.get(path, st, d.all)
-	if err != nil || cached {
-		d.close()
-	}
-	if err != nil {
-		return nil, err
-	}
-	if cached {
-		d.buf, d.size = content, int64(len(content))
-	}
+	d.buf, d.shared = content, true
 	return d, nil
 }
 
@@ -68,22 +77,79 @@ func (d *tableData) close() {
 	}
 }
 
+func (d *tableData) openTooLong() bool { return time.Since(d.opened) >= openAtMost }
+
+func (d *tableData) letOthersIn() {
+	if d.file == nil {
+		return
+	}
+	d.close()
+	pause := time.Since(d.opened)
+	if d.late() {
+		pause /= 4
+	}
+	if left := time.Until(d.limit.end); pause > left {
+		pause = left
+	}
+	d.free = time.Now().Add(pause)
+}
+
+func (d *tableData) late() bool {
+	used := time.Since(d.began).Seconds() / d.limit.end.Sub(d.began).Seconds()
+	return float64(d.done)/float64(d.size) < used/inGoodTime
+}
+
+func (d *tableData) open() error {
+	if d.file != nil && !d.openTooLong() {
+		return nil
+	}
+	d.letOthersIn()
+	time.Sleep(time.Until(d.free))
+	d.opened = time.Now()
+	if d.known == nil {
+		folder, err := realFolder(releasedFolder(d.path))
+		if err != nil {
+			return err
+		}
+		d.folder = folder
+	}
+	f, err := openInside(d.path, d.folder)
+	if os.IsNotExist(err) && d.known != nil {
+		time.Sleep(busyWaitMax)
+		f, err = openInside(d.path, d.folder)
+	}
+	if err != nil {
+		return err
+	}
+	now, err := f.Stat()
+	if err == nil && d.known != nil && replaced(d.known, now) {
+		err = problemChanged
+	}
+	if err != nil {
+		f.Close()
+		return err
+	}
+	d.file, d.known = f, now
+	return nil
+}
+
+func replaced(before, now os.FileInfo) bool {
+	if now.Size() < before.Size() {
+		return true
+	}
+	return !os.SameFile(before, now) && (now.Size() != before.Size() || !now.ModTime().Equal(before.ModTime()))
+}
+
 func (d *tableData) read(p []byte, off int64) error {
 	for len(p) > 0 {
-		part := p
-		if len(part) > readAheadMax {
-			part = part[:readAheadMax]
+		part, most := p, readAheadMax>>d.halved
+		if len(part) > most {
+			part = part[:most]
 		}
 		if time.Now().After(d.limit.end) {
 			return problemSlow
 		}
-		err := whileBusy(d.limit.locks, func() error {
-			n, err := d.file.ReadAt(part, off)
-			if n == len(part) {
-				return nil
-			}
-			return err
-		})
+		err := whileBusy(d.patience(), func() error { return d.readPart(part, off) })
 		if err == io.EOF {
 			return io.ErrUnexpectedEOF
 		}
@@ -91,13 +157,51 @@ func (d *tableData) read(p []byte, off int64) error {
 			return err
 		}
 		p, off = p[len(part):], off+int64(len(part))
+		d.done += int64(len(part))
+		if len(part) == most || off >= d.size || d.openTooLong() {
+			d.adjustParts(time.Since(d.opened))
+			d.letOthersIn()
+		}
 	}
 	return nil
 }
 
+func (d *tableData) adjustParts(took time.Duration) {
+	switch {
+	case took > openAtMost && d.halved < mostHalvings:
+		d.halved++
+	case took < openAtMost/4 && d.halved > 0:
+		d.halved--
+	}
+}
+
+func (d *tableData) patience() time.Time {
+	if d.known == nil {
+		return d.limit.locks
+	}
+	again := time.Now().Add(lockPatience)
+	if again.After(d.limit.end) {
+		return d.limit.end
+	}
+	return again
+}
+
+func (d *tableData) readPart(part []byte, off int64) error {
+	if err := d.open(); err != nil {
+		return err
+	}
+	n, err := readAt(d.file, part, off)
+	if n == len(part) {
+		return nil
+	}
+	d.letOthersIn()
+	return err
+}
+
 func (d *tableData) all() ([]byte, error) {
 	content := make([]byte, d.size)
-	return content, d.read(content, 0)
+	err := d.read(content, 0)
+	return content[:d.done], err
 }
 
 func (d *tableData) at(off int64, n int) ([]byte, error) {
@@ -110,8 +214,8 @@ func (d *tableData) at(off int64, n int) ([]byte, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	want := d.readAhead(off, n, end)
-	if cap(d.buf) < want {
-		d.buf = make([]byte, want)
+	if d.shared || cap(d.buf) < want {
+		d.buf, d.shared = make([]byte, want), false
 	}
 	d.buf, d.start = d.buf[:want], off
 	if err := d.read(d.buf, off); err != nil {

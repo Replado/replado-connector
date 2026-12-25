@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/ioutil"
@@ -143,31 +144,251 @@ func TestQueryOnTruncatedTableSaysSo(t *testing.T) {
 	}
 }
 
+func halfOf(f dbfFile) []byte {
+	whole := f.encode()
+	return whole[:len(whole)-f.recordLength()*len(f.rows)/2]
+}
+
+func (f dbfFile) recordLength() int { return int(binary.LittleEndian.Uint16(f.encode()[10:])) }
+
 func TestUnreadableTableIsNamed(t *testing.T) {
 	dir := tempDir(t)
 	defer os.RemoveAll(dir)
 	writeFile(t, filepath.Join(dir, "KUNDEN.DBF"), customers("Hans Meier").encode())
-	writeFile(t, filepath.Join(dir, "WEG.DBF"), customers("Hans Meier", "x").encode())
+	writeFile(t, filepath.Join(dir, "DEFEKT.DBF"), halfOf(customers("a", "b", "c", "d")))
 	source := sourceIn(t, dir)
-	os.Remove(filepath.Join(dir, "WEG.DBF"))
+	const problem = "nur 2 von 4 Zeilen waren lesbar, die Datei ist beschädigt oder wird gerade geändert"
 	res, err := ask("search", map[string]interface{}{"source": source, "text": "Meier"})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(hitTables(res)) != 1 || !reflect.DeepEqual(res["errors"], map[string]string{"DEFEKT": problem}) {
+		t.Errorf("mit Treffer: %v %v", res, err)
 	}
-	if want := map[string]string{"WEG": "die Datei ist nicht mehr da"}; !reflect.DeepEqual(res["errors"], want) {
-		t.Errorf("Meldungen: %v", res["errors"])
-	}
-	_, err = ask("search", map[string]interface{}{"source": source, "text": "Schmidt"})
-	if err == nil || err.Error() != "Nichts gefunden, aber nicht alles war lesbar. Tabelle WEG: die Datei ist nicht mehr da" {
-		t.Errorf("ohne Treffer: %v", err)
-	}
-	for _, tool := range []string{"query", "describe_table"} {
-		if _, err := ask(tool, map[string]interface{}{"source": source, "table": "Weg"}); err == nil || err.Error() != "Tabelle WEG: die Datei ist nicht mehr da" {
-			t.Errorf("%s: %v", tool, err)
+	for _, text := range []string{"Schmidt", "Schmidt AG", "Dr Schmidt"} {
+		_, err = ask("search", map[string]interface{}{"source": source, "text": text})
+		if err == nil || err.Error() != "Nichts gefunden, aber nicht alles war lesbar. Tabelle DEFEKT: "+problem {
+			t.Errorf("%q ohne Treffer: %v", text, err)
 		}
+	}
+	res, err = ask("search", map[string]interface{}{"source": source, "text": "Schmidt GmbH Musterstadt"})
+	if err != nil || len(hitTables(res)) != 0 || !reflect.DeepEqual(res["errors"], map[string]string{"DEFEKT": problem}) {
+		t.Errorf("Replado sucht nur nach einem leeren Ergebnis Wort für Wort weiter, bekommt aber %v %v", res, err)
 	}
 	if _, err := ask("search", map[string]interface{}{"source": source, "table": "GIBTESNICHT", "text": "Meier"}); err == nil {
 		t.Error("Suche in unbekannter Tabelle meldet nichts")
+	}
+}
+
+func TestDeletedHelperTableIsNoGap(t *testing.T) {
+	defer useAppDir(t)()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	writeFile(t, filepath.Join(dir, "KUNDEN.DBF"), customers("Hans Meier").encode())
+	helper := filepath.Join(dir, "TEMP0001.DBF")
+	writeFile(t, helper, customers("Zwischenergebnis").encode())
+	c := &Config{Folders: []Folder{{Path: dir, Confirmed: true, Confirmation: confirmationText}}}
+	s := &scanner{}
+	s.ensure(c, false)
+	source := getSources()[0].ID
+	os.Remove(helper)
+	for _, text := range []string{"Meier", "Schmidt", "Schmidt GmbH Musterstadt"} {
+		res, err := ask("search", map[string]interface{}{"source": source, "text": text})
+		if err != nil || res["errors"] != nil || len(hitTables(res)) != map[string]int{"Meier": 1}[text] {
+			t.Errorf("%q: %v %v", text, res, err)
+		}
+	}
+	for tool, args := range map[string]map[string]interface{}{
+		"search":         {"source": source, "table": "temp0001", "text": "Zwischenergebnis"},
+		"query":          {"source": source, "table": "Temp0001"},
+		"describe_table": {"source": source, "table": "TEMP0001"},
+	} {
+		if _, err := ask(tool, args); err == nil || !strings.HasSuffix(err.Error(), "Tabelle TEMP0001: die Datei ist nicht mehr da") {
+			t.Errorf("%s nach der gelöschten Tabelle selbst: %v", tool, err)
+		}
+	}
+	if s.ensure(c, false); len(getSources()[0].Tables) != 2 {
+		t.Error("bei jeder Abfrage neu eingelesen")
+	}
+	s.at = s.at.Add(-soonRescan)
+	if s.ensure(c, false); len(getSources()[0].Tables) != 1 {
+		t.Error("nach einer Minute nicht neu eingelesen")
+	}
+	s.at = s.at.Add(-soonRescan)
+	before := s.at
+	if s.ensure(c, false); s.at != before {
+		t.Error("ohne neuen Anlass wieder eingelesen")
+	}
+}
+
+func TestReplacedTableIsFoundAgain(t *testing.T) {
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "KUNDEN.DBF")
+	writeFile(t, path, customers("Hans Meier").encode())
+	writeFile(t, filepath.Join(dir, "ARTIKEL.DBF"), customers("Tragrolle", "Lager").encode())
+	source := sourceIn(t, dir)
+	if err := os.Rename(path, path+".neu"); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(busyWaitMax/5, func() { os.Rename(path+".neu", path) })
+	res, err := ask("search", map[string]interface{}{"source": source, "text": "Meier"})
+	if err != nil || !reflect.DeepEqual(hitTables(res), []string{"KUNDEN"}) {
+		t.Fatalf("während des Austauschs: %v %v", res, err)
+	}
+}
+
+func TestDeletedTableWithATwinIsNotCountedTwice(t *testing.T) {
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	writeFile(t, filepath.Join(dir, "KUNDEN.DBF"), customers("Hans Meier").encode())
+	twin := filepath.Join(dir, "KUNDEN.DB")
+	writeFile(t, twin, pxFile{fields: []pxField{{"NAME", 0x01, 12}}, rows: [][]byte{fromHex(t, padded("Hans Meier", 12)), fromHex(t, padded("Anna", 12)), fromHex(t, padded("Karl", 12))}}.encode())
+	source := sourceIn(t, dir)
+	if res, err := ask("search", map[string]interface{}{"source": source, "text": "Meier"}); err != nil || len(hitTables(res)) != 2 {
+		t.Fatalf("%v %v", res, err)
+	}
+	os.Remove(twin)
+	if res, err := ask("search", map[string]interface{}{"source": source, "text": "Meier"}); err != nil || len(hitTables(res)) != 1 || res["errors"] != nil {
+		t.Errorf("%v %v", res, err)
+	}
+}
+
+func TestEmptiedFolderIsNotTakenForNothingFound(t *testing.T) {
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "KUNDEN.DBF")
+	writeFile(t, path, customers("Hans Meier").encode())
+	source := sourceIn(t, dir)
+	os.Remove(path)
+	_, err := ask("search", map[string]interface{}{"source": source, "text": "Meier"})
+	if err == nil || !strings.Contains(err.Error(), "Tabelle KUNDEN: die Datei ist nicht mehr da") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func slowDisk(perBlock time.Duration) func() {
+	readAt = func(f *os.File, p []byte, off int64) (int, error) {
+		time.Sleep(perBlock * time.Duration(len(p)) / readAheadMax)
+		return f.ReadAt(p, off)
+	}
+	return func() { readAt = (*os.File).ReadAt }
+}
+
+func searchWithin(t *testing.T, tables []TableInfo, text string, within time.Duration) *tableSearch {
+	found := &tableSearch{words: searchWords(text), limit: 10, problems: map[string]string{}}
+	now := time.Now()
+	if err := found.readAll(tables, timeLimit{locks: now, end: now.Add(within)}); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestSmallTablesAreSearchedBeforeLargeOnes(t *testing.T) {
+	defer slowDisk(20 * time.Millisecond)()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	bigTable(t, filepath.Join(dir, "ATRPOS.DBF"), 90<<20)
+	bigTable(t, filepath.Join(dir, "AUFTRAG.DBF"), 70<<20)
+	many := manyCustomers(3000)
+	many.rows[2999] = customerRow(3000, "Anna Schmidt")
+	writeFile(t, filepath.Join(dir, "KUNDEN.DBF"), many.encode())
+	sourceIn(t, dir)
+	tables, err := getSources()[0].searchable("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, ti := range tables {
+		names = append(names, ti.Name)
+	}
+	if !reflect.DeepEqual(names, []string{"KUNDEN", "AUFTRAG", "ATRPOS"}) {
+		t.Fatalf("Reihenfolge %v", names)
+	}
+	found := searchWithin(t, tables, "Schmidt", 600*time.Millisecond)
+	if len(found.hits) != 1 || found.hits[0]["table"] != "KUNDEN" {
+		t.Errorf("Kunde nicht gefunden: %v", found.hits)
+	}
+	want := map[string]string{"AUFTRAG": problemSlow.Error(), "ATRPOS": problemSlow.Error()}
+	if !reflect.DeepEqual(found.problems, want) {
+		t.Errorf("Hinweise: %v", found.problems)
+	}
+}
+
+func TestLargeTableLeavesTimeForTheOthers(t *testing.T) {
+	defer slowDisk(20 * time.Millisecond)()
+	defer withoutCache()()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	var tables []TableInfo
+	for _, name := range []string{"EINS", "ZWEI", "DREI"} {
+		path := filepath.Join(dir, name+".DBF")
+		bigTable(t, path, 80<<20)
+		f, err := os.OpenFile(path, os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteAt([]byte(" Anna Schmidt"), 32+2*32+1)
+		f.Close()
+		tables = append(tables, TableInfo{Name: name, file: path})
+	}
+	found := searchWithin(t, tables, "Schmidt", time.Second)
+	if len(found.hits) != 3 || len(found.problems) != 3 {
+		t.Fatalf("%d Treffer, %v", len(found.hits), found.problems)
+	}
+}
+
+func TestInterruptedLoadingStillFindsWhatWasRead(t *testing.T) {
+	defer slowDisk(20 * time.Millisecond)()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "KUNDEN.DBF")
+	bigTable(t, path, 40<<20)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteAt([]byte(" Anna Schmidt"), 2<<20-(2<<20-97)%251)
+	f.Close()
+	table := TableInfo{Name: "KUNDEN", file: path}
+	found := searchWithin(t, []TableInfo{table}, "Schmidt", 300*time.Millisecond)
+	if len(found.hits) != 1 || found.problems["KUNDEN"] != problemSlow.Error() {
+		t.Fatalf("%v %v", found.hits, found.problems)
+	}
+	readAt = (*os.File).ReadAt
+	if found = searchWithin(t, []TableInfo{table}, "Meier", 20*time.Second); len(found.hits) != 1 || len(found.problems) != 0 {
+		t.Fatalf("danach: %v %v", found.hits, found.problems)
+	}
+}
+
+func TestSortedQueryNeverAnswersFromAPartOfTheTable(t *testing.T) {
+	defer withoutCache()()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	writeFile(t, filepath.Join(dir, "KURZ.DBF"), halfOf(manyCustomers(100)))
+	writeFile(t, filepath.Join(dir, "AUFTRAG.DBF"), manyCustomers(20000).encode())
+	source := sourceIn(t, dir)
+	const order = ". Die richtige Reihenfolge steht damit nicht fest"
+	newest := map[string]interface{}{"source": source, "table": "KURZ", "order_by": "NR", "desc": true, "limit": 1}
+	if res, err := ask("query", newest); err == nil || !strings.HasPrefix(err.Error(), "Tabelle KURZ: nur 50 von 100 Zeilen waren lesbar") || !strings.HasSuffix(err.Error(), order) {
+		t.Errorf("abgeschnitten: %v %v", res, err)
+	}
+	newest["where"] = []map[string]interface{}{{"field": "NR", "op": "eq", "value": 99}}
+	if res, err := ask("query", newest); err == nil || strings.HasSuffix(err.Error(), order) {
+		t.Errorf("ohne passende Zeile: %v %v", res, err)
+	}
+	err := withTable(filepath.Join(dir, "AUFTRAG.DBF"), newTimeLimit(), func(table *Table) error {
+		table.data.limit.end = time.Now().Add(-time.Second)
+		res, rows, err := queryTable(table, toolArgs{OrderBy: "NR", Desc: true, Limit: 1})
+		if res != nil || rows != 0 {
+			t.Errorf("unvollständig gelesen, geliefert wird %v", res)
+		}
+		return err
+	})
+	if err == nil || err.Error() != problemSlow.Error()+order {
+		t.Errorf("Zeitablauf: %v", err)
+	}
+	delete(newest, "where")
+	newest["table"] = "AUFTRAG"
+	if res, err := ask("query", newest); err != nil || res["rows"].([]map[string]interface{})[0]["NR"] != int64(20000) {
+		t.Errorf("vollständig: %v %v", res, err)
 	}
 }
 
@@ -304,6 +525,131 @@ func TestSlowReadsEndInTimeWithAMessage(t *testing.T) {
 	}
 }
 
+func TestLargeTablesAreOpenOnlyForMoments(t *testing.T) {
+	defer withoutCache()()
+	const perBlock = 30 * time.Millisecond
+	defer slowDisk(perBlock)()
+	slowly := readAt
+	path := filepath.Join(tempDir(t), "GROSS.DBF")
+	defer os.RemoveAll(filepath.Dir(path))
+	records := bigTable(t, path, 24<<20)
+	rows, seenOpen, blocks, short := 0, 0, 0, 0
+	var last time.Time
+	readAt = func(f *os.File, p []byte, off int64) (int, error) {
+		if len(p) == readAheadMax {
+			if blocks++; blocks > 1 && time.Since(last) < perBlock*9/10 {
+				short++
+			}
+		}
+		n, err := slowly(f, p, off)
+		last = time.Now()
+		return n, err
+	}
+	err := withTable(path, newTimeLimit(), func(table *Table) error {
+		return table.Each(func(rec []byte) bool {
+			if rows++; table.data.file != nil {
+				seenOpen++
+			}
+			return true
+		})
+	})
+	if err != nil || rows != records || blocks < 20 {
+		t.Fatalf("%d von %d Sätzen in %d Blöcken, %v", rows, records, blocks, err)
+	}
+	if seenOpen > rows/10 || short > 0 {
+		t.Errorf("bei %d von %d Sätzen war die Datei offen, %d von %d Pausen waren zu kurz", seenOpen, rows, short, blocks)
+	}
+}
+
+func TestSlowDrivesAreReadInSmallerParts(t *testing.T) {
+	defer withoutCache()()
+	path := filepath.Join(tempDir(t), "GROSS.DBF")
+	defer os.RemoveAll(filepath.Dir(path))
+	bigTable(t, path, 5<<20)
+	smallest := func(perBlock time.Duration) int {
+		restore := slowDisk(perBlock)
+		defer restore()
+		slowly, least := readAt, readAheadMax
+		readAt = func(f *os.File, p []byte, off int64) (int, error) {
+			if off > 2<<20 && off < 4<<20 && len(p) < least {
+				least = len(p)
+			}
+			return slowly(f, p, off)
+		}
+		if _, err := readAll(t, path); err != nil {
+			t.Fatal(err)
+		}
+		return least
+	}
+	if fast, slow := smallest(10*time.Millisecond), smallest(210*time.Millisecond); fast != readAheadMax || slow != readAheadMax>>mostHalvings {
+		t.Errorf("gelesen wird mit %d KB am Stück, langsam mit %d KB", fast>>10, slow>>10)
+	}
+}
+
+func TestPausesGetShorterOnlyWhenTimeIsShort(t *testing.T) {
+	path := filepath.Join(tempDir(t), "KUNDEN.DBF")
+	defer os.RemoveAll(filepath.Dir(path))
+	writeFile(t, path, customers("Hans Meier").encode())
+	pause := func(read, size int64) time.Duration {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		d := &tableData{file: f, began: now.Add(-4 * time.Second), limit: timeLimit{end: now.Add(6 * time.Second)}, opened: now.Add(-time.Second), done: read, size: size}
+		d.letOthersIn()
+		if d.file != nil {
+			t.Error("die Datei blieb offen")
+		}
+		return d.free.Sub(now)
+	}
+	if full, short := pause(60, 100), pause(40, 100); full < time.Second || short < time.Second/4 || short > time.Second/2 {
+		t.Errorf("Pausen nach 1 s: %v bei genug Zeit, %v bei knapper Zeit", full, short)
+	}
+}
+
+func TestTableReplacedWhileReadingIsReported(t *testing.T) {
+	defer withoutCache()()
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "KUNDEN.DBF")
+	old := manyCustomers(200000).encode()
+	cases := []struct {
+		name   string
+		change func()
+		want   error
+	}{
+		{"neue Fassung an ihrer Stelle", func() {
+			writeFile(t, path+".neu", manyCustomers(200001).encode())
+			os.Remove(path)
+			os.Rename(path+".neu", path)
+		}, problemChanged},
+		{"Sätze entfernt", func() { os.Truncate(path, int64(len(old)-1000)) }, problemChanged},
+		{"Satz angehängt", func() {
+			f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+			f.Write(make([]byte, 27))
+			f.Close()
+		}, nil},
+		{"gelöscht", func() { os.Remove(path) }, problemMissing},
+	}
+	for _, c := range cases {
+		writeFile(t, path, old)
+		rows := 0
+		err := withTable(path, newTimeLimit(), func(table *Table) error {
+			return table.Each(func(rec []byte) bool {
+				if rows++; rows == 100 {
+					table.data.close()
+					c.change()
+				}
+				return true
+			})
+		})
+		if err != c.want || c.want == nil && rows != 200000 {
+			t.Errorf("%s: nach %d Zeilen %v statt %v", c.name, rows, err, c.want)
+		}
+	}
+}
+
 func TestFragmentedTablesKeepTheirOrder(t *testing.T) {
 	defer withoutCache()()
 	dir := tempDir(t)
@@ -322,7 +668,7 @@ func TestFragmentedTablesKeepTheirOrder(t *testing.T) {
 	writeFile(t, path, f.encode())
 	next := int64(0)
 	err := withTable(path, newTimeLimit(), func(table *Table) error {
-		if table.data.file == nil {
+		if int64(len(table.data.buf)) == table.data.size {
 			t.Error("Datei wurde ganz geladen")
 		}
 		return table.Each(func(rec []byte) bool {
@@ -602,6 +948,64 @@ func TestBrokenReaderOnlyFailsItsTable(t *testing.T) {
 	}
 }
 
+func damagedAtRandom(random *rand.Rand, content []byte) []byte {
+	damaged := append([]byte(nil), content...)
+	for n := random.Intn(6); n >= 0; n-- {
+		at := random.Intn(len(damaged))
+		if random.Intn(3) > 0 {
+			at = random.Intn(0x200)
+		}
+		damaged[at] = byte(random.Intn(256))
+	}
+	if random.Intn(4) == 0 {
+		damaged = damaged[:random.Intn(len(damaged))]
+	}
+	return damaged
+}
+
+func TestCacheAndFileAlwaysGiveTheSameRows(t *testing.T) {
+	dir := tempDir(t)
+	defer os.RemoveAll(dir)
+	random := rand.New(rand.NewSource(23))
+	px := pxFile{blockKB: 1, fields: []pxField{{"Nr", 0x04, 4}, {"Text", 0x01, 60}}}
+	for i := 0; i < 4000; i++ {
+		px.rows = append(px.rows, fromHex(t, "8000"+hexNumber(i), padded("Kunde "+strconv.Itoa(i), 60)))
+	}
+	px = px.defaults()
+	for i, p := range random.Perm(len(px.order) / 2) {
+		px.order[i] = p + 1
+	}
+	contents := map[string][]byte{"KUNDEN.DBF": manyCustomers(12000).encode(), "KREUZ.DB": px.encode()}
+	complete := 0
+	for i := 0; i < 200; i++ {
+		for name, content := range contents {
+			path := filepath.Join(dir, strconv.Itoa(i)+name)
+			damaged := content
+			if i > 0 {
+				damaged = damagedAtRandom(random, content)
+			}
+			writeFile(t, path, damaged)
+			cached, cachedErr := readAll(t, path)
+			release := withoutCache()
+			tableCache.expire(path, tableCache.lastID)
+			direct, directErr := readAll(t, path)
+			release()
+			if !reflect.DeepEqual(cached, direct) || !reflect.DeepEqual(cachedErr, directErr) {
+				t.Fatalf("%s: %d Zeilen und %v aus dem Speicher, %d Zeilen und %v aus der Datei", name, len(cached), cachedErr, len(direct), directErr)
+			}
+			if cachedErr == nil && len(cached) > 0 {
+				complete++
+			}
+			os.Remove(path)
+		}
+	}
+	if complete < 20 {
+		t.Errorf("nur %d Tabellen waren ganz lesbar", complete)
+	}
+}
+
+func hexNumber(i int) string { return hex.EncodeToString([]byte{byte(i >> 8), byte(i)}) }
+
 func TestRandomDamageNeverCrashesTheReaders(t *testing.T) {
 	random := rand.New(rand.NewSource(11))
 	files := []struct {
@@ -613,17 +1017,7 @@ func TestRandomDamageNeverCrashesTheReaders(t *testing.T) {
 	}
 	for i := 0; i < 20000; i++ {
 		f := files[i%len(files)]
-		damaged := append([]byte(nil), f.content...)
-		for n := random.Intn(6); n >= 0; n-- {
-			at := random.Intn(len(damaged))
-			if random.Intn(3) > 0 {
-				at = random.Intn(0x200)
-			}
-			damaged[at] = byte(random.Intn(256))
-		}
-		if random.Intn(4) == 0 {
-			damaged = damaged[:random.Intn(len(damaged))]
-		}
+		damaged := damagedAtRandom(random, f.content)
 		d := &tableData{buf: damaged, size: int64(len(damaged)), limit: newTimeLimit()}
 		table, err := f.open(d)
 		if err != nil {

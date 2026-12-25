@@ -18,6 +18,7 @@ type TableInfo struct {
 	Rows   int64  `json:"rows"`
 	Locked bool   `json:"password_protected,omitempty"`
 	file   string
+	size   int64
 }
 
 type Source struct {
@@ -42,6 +43,7 @@ var (
 	sources    []*Source
 	unreadable []string
 	sourcesMu  sync.Mutex
+	tableGone  int32
 )
 
 func Scan(paths []string) []*Source {
@@ -79,10 +81,10 @@ func scanOnly(roots []string) []*Source {
 	return out
 }
 
-func sniffTable(path string, until time.Time) (*TableInfo, error) {
+func sniffTable(path, folder string, until time.Time) (*TableInfo, error) {
 	head := make([]byte, 0x78)
 	err := whileBusy(until, func() error {
-		f, err := os.Open(path)
+		f, err := openInside(path, folder)
 		if err != nil {
 			return err
 		}
@@ -110,7 +112,8 @@ func knownTable(path string) *TableInfo {
 	for _, s := range getSources() {
 		for _, t := range s.Tables {
 			if t.file == path {
-				return &TableInfo{Name: t.Name, Format: t.Format, Rows: t.Rows, Locked: t.Locked, file: path}
+				known := t
+				return &known
 			}
 		}
 	}
@@ -127,6 +130,7 @@ func scanFolders(roots []string) ([]*Source, []string) {
 			root = abs
 		}
 		base := strings.Count(root, string(os.PathSeparator))
+		folder, _ := realFolder(root)
 		filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 			if err != nil {
 				missed = append(missed, p)
@@ -153,13 +157,14 @@ func scanFolders(roots []string) ([]*Source, []string) {
 			default:
 				return nil
 			}
-			ti, err := sniffTable(p, until)
+			ti, err := sniffTable(p, folder, until)
 			if err != nil {
 				missed = append(missed, p)
 				ti = knownTable(p)
 			}
 			if ti != nil {
-				d := filepath.Dir(p)
+				ti.size = fi.Size()
+				d := cleanPath(filepath.Dir(p))
 				byDir[d] = append(byDir[d], *ti)
 				if fi.ModTime().After(newest[d]) {
 					newest[d] = fi.ModTime()
@@ -211,13 +216,41 @@ func scanRoots() []string {
 	return append([]string(nil), roots...)
 }
 
-func allowedPath(p string) bool {
+func releasedFolder(path string) string {
 	for _, r := range scanRoots() {
-		if inside(p, r) {
-			return true
+		if inside(path, r) {
+			return r
 		}
 	}
-	return false
+	return ""
+}
+
+func allowedPath(p string) bool { return releasedFolder(p) != "" }
+
+func realFolder(folder string) (string, error) {
+	if folder == "" {
+		return "", nil
+	}
+	if isLink(folder) {
+		return "", problemLinked
+	}
+	real, err := folderPath(folder)
+	if err != nil {
+		return "", nil
+	}
+	return real, nil
+}
+
+func openInside(path, folder string) (*os.File, error) {
+	f, err := openWithoutLinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if real, err := filePath(f); folder != "" && err == nil && !inside(real, folder) {
+		f.Close()
+		return nil, problemLinked
+	}
+	return f, nil
 }
 
 func getSources() []*Source {
