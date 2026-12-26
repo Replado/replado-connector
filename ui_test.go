@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func fillProtocol() {
@@ -362,5 +363,32 @@ func TestLoginAnswersWhereItIsSeen(t *testing.T) {
 		if !strings.Contains(uiJS, want) {
 			t.Errorf("Im Internet Explorer 7 bleibt die Anmeldung stumm, es fehlt: %s", want)
 		}
+	}
+}
+
+func TestRescanIsShownUntilItIsDone(t *testing.T) {
+	asked := time.Date(2026, 12, 26, 23, 3, 0, 0, time.UTC)
+	shared := &Config{RescanAt: asked.Unix(), Folders: []Folder{{Path: "/daten", Confirmed: true, Confirmation: confirmationText}}}
+	at := func(d time.Duration) Status { return Status{ScannedAt: asked.Add(d).Format(time.RFC3339)} }
+	for name, c := range map[string]struct {
+		config *Config
+		status Status
+		after  time.Duration
+		want   bool
+	}{
+		"alter Stand":          {shared, at(-time.Hour), 20 * time.Second, true},
+		"noch nie gelesen":     {shared, Status{}, 20 * time.Second, true},
+		"in derselben Sekunde": {shared, at(0), time.Second, false},
+		"fertig":               {shared, at(5 * time.Second), 20 * time.Second, false},
+		"Dienst antwortet nie": {shared, at(-time.Hour), rescanShown + time.Second, false},
+		"kein Ordner":          {&Config{RescanAt: asked.Unix()}, Status{}, time.Second, false},
+		"nie danach gefragt":   {&Config{Folders: shared.Folders}, Status{}, time.Second, false},
+	} {
+		if got := rescanning(c.config, c.status, asked.Add(c.after)); got != c.want {
+			t.Errorf("%s: %v statt %v", name, got, c.want)
+		}
+	}
+	if !strings.Contains(uiJS, "s.rescanning ? 'Wird neu eingelesen …'") {
+		t.Error("Die Seite zeigt nicht an, dass noch eingelesen wird")
 	}
 }

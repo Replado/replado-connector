@@ -31,6 +31,7 @@ const (
 	idlePause     = 5 * time.Second
 	maxPause      = 5 * time.Minute
 	changeCheck   = 2 * time.Second
+	rescanShown   = 10 * time.Minute
 	logoutTimeout = 10 * time.Second
 	signedOutCode = "connector_abgemeldet"
 	maxResponse   = 4 << 20

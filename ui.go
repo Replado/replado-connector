@@ -297,9 +297,18 @@ func (u *uiServer) state() map[string]interface{} {
 		"reopen":       reopenHint(),
 		"folders":      folders,
 		"status":       st,
-		"rescan_at":    c.RescanAt,
+		"rescanning":   rescanning(c, st, time.Now()),
 		"confirmation": confirmationText,
 	}
+}
+
+func rescanning(c *Config, st Status, now time.Time) bool {
+	asked := time.Unix(c.RescanAt, 0)
+	if len(c.confirmedPaths()) == 0 || now.Sub(asked) > rescanShown {
+		return false
+	}
+	scanned, err := time.Parse(time.RFC3339, st.ScannedAt)
+	return err != nil || scanned.Before(asked)
 }
 
 func reopenHint() string {

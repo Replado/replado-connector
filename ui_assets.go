@@ -500,7 +500,7 @@ const uiJS = `(function () {
       list.appendChild(item);
     });
     show($('no-folders'), !folders.length);
-    setText($('scan-text'), st.scanned_at
+    setText($('scan-text'), s.rescanning ? 'Wird neu eingelesen …' : st.scanned_at
       ? 'Zuletzt eingelesen: ' + when(st.scanned_at) + ' · ' + (st.sources === 1 ? '1 Datenbank gefunden.' : st.sources + ' Datenbanken gefunden.')
       : 'Noch nicht eingelesen. Das geschieht automatisch nach der Freigabe eines Ordners.');
     var missing = st.unreadable || [];
@@ -701,7 +701,7 @@ const uiJS = `(function () {
       });
     };
     $('rescan').onclick = function () {
-      run('rescan', {}, function () { setText($('scan-text'), 'Wird neu eingelesen …'); });
+      run('rescan');
     };
     $('log-filter').onchange = function () { logLimit = PAGE; loadLog(); };
     $('more-log').onclick = function () { logLimit += PAGE; loadLog(); };
