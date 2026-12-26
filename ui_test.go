@@ -299,21 +299,21 @@ func TestPageUsesOnlyWhatOldBrowsersKnow(t *testing.T) {
 	}
 }
 
-func TestHiddenElementsAreAlsoHiddenByTheScript(t *testing.T) {
-	for _, tag := range regexp.MustCompile(`<[^>]*\shidden>`).FindAllString(uiHTML, -1) {
+func TestHiddenElementsAreShownByTheScript(t *testing.T) {
+	for _, tag := range regexp.MustCompile(`<[^>]*class="(?:[^"]* )?gone"[^>]*>`).FindAllString(uiHTML, -1) {
 		id := regexp.MustCompile(`id="([^"]+)"`).FindStringSubmatch(tag)
 		if id == nil {
 			t.Errorf("%s hat keine Kennung", tag)
 			continue
 		}
 		if !strings.HasPrefix(id[1], "view-") && !strings.Contains(uiJS, "show($('"+id[1]+"'),") {
-			t.Errorf("%s bleibt in Internet Explorer 7 und 8 sichtbar", tag)
+			t.Errorf("%s wird vom Skript nie eingeblendet", tag)
 		}
 	}
 }
 
 func TestDisconnectingAsksFirstAndNamesWhatIsLost(t *testing.T) {
-	for _, want := range []string{`id="leave" class="card" role="group"`, "Die Kunden selbst bleiben", `id="leave-confirm"`, `id="leave-cancel"`} {
+	for _, want := range []string{`id="leave" class="card gone" role="group"`, "Die Kunden selbst bleiben", `id="leave-confirm"`, `id="leave-cancel"`} {
 		if !strings.Contains(uiHTML, want) {
 			t.Errorf("Seite enthält %s nicht", want)
 		}
@@ -340,5 +340,27 @@ func TestPageOffersANewLoginAndTheAutomaticStart(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil || !state.Connected || !state.Status.Rejected || state.Autostart.Text == "" {
 		t.Errorf("%+v %v", state, err)
+	}
+}
+
+func TestFieldsAreOnlyFocusedOnceTheyAreDrawn(t *testing.T) {
+	if found := strings.Count(uiJS, ".focus()"); found != 1 || !strings.Contains(uiJS, "try { $(id).focus(); } catch (e) {}") {
+		t.Fatalf("Der Internet Explorer 7 bricht ab, wenn ein Feld den Fokus bekommt, bevor es zu sehen ist: %d direkte Aufrufe", found)
+	}
+}
+
+func TestNothingIsHiddenInAWayInternetExplorerForgets(t *testing.T) {
+	for part, text := range map[string]string{"HTML": uiHTML, "CSS": uiCSS, "JavaScript": uiJS} {
+		if regexp.MustCompile(`\shidden[ >]|\[(hidden|aria-)|'hidden'`).MatchString(text) {
+			t.Errorf("%s: Internet Explorer 7 zeichnet nicht neu, wenn sich nur ein Attribut ändert, deshalb gilt die Klasse gone", part)
+		}
+	}
+}
+
+func TestLoginAnswersWhereItIsSeen(t *testing.T) {
+	for _, want := range []string{"if (message) window.scrollTo(0, 0);", "if (!('noValidate' in $('login'))) $('login').onkeypress = submitOnEnter;"} {
+		if !strings.Contains(uiJS, want) {
+			t.Errorf("Im Internet Explorer 7 bleibt die Anmeldung stumm, es fehlt: %s", want)
+		}
 	}
 }

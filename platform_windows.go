@@ -332,6 +332,8 @@ func autostartState() autostart {
 }
 
 func stopRunning() {
+	windows := trayWindows()
+	defer func() { removeLeftIcons(windows) }()
 	run("taskkill", "/F", "/IM", exeName(), "/FI", "PID ne "+strconv.Itoa(os.Getpid()))
 }
 

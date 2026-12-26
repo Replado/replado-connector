@@ -38,6 +38,8 @@ var (
 	procCreateIconFromResEx = user32.NewProc("CreateIconFromResourceEx")
 	procGetModuleHandle     = kernel32.NewProc("GetModuleHandleW")
 	procMessageBoxConfirm   = user32.NewProc("MessageBoxW")
+	procFindWindowEx        = user32.NewProc("FindWindowExW")
+	procIsWindow            = user32.NewProc("IsWindow")
 	trayTaskbarCreated      uintptr
 	trayWindow              uintptr
 	trayAdded               bool
@@ -77,6 +79,7 @@ const (
 	trayTimerID     = 1
 	trayTimerMS     = 5000
 	iconResVersion  = 0x00030000
+	maxTrayWindows  = 20
 )
 
 type wndClassEx struct {
@@ -328,6 +331,30 @@ func installShortcut(exe string) {
 func removeShortcut() {
 	if link := shortcutPath(); link != "" {
 		os.Remove(link)
+	}
+}
+
+func trayWindows() []uintptr {
+	var found []uintptr
+	var window uintptr
+	for len(found) < maxTrayWindows {
+		window, _, _ = procFindWindowEx.Call(0, window, uintptr(unsafe.Pointer(trayClassName)), 0)
+		if window == 0 {
+			return found
+		}
+		found = append(found, window)
+	}
+	return found
+}
+
+func removeLeftIcons(windows []uintptr) {
+	for _, window := range windows {
+		if alive, _, _ := procIsWindow.Call(window); alive != 0 {
+			continue
+		}
+		d := &notifyIconData{wnd: window, id: 1}
+		d.size = uint32(unsafe.Sizeof(*d))
+		procShellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(d)))
 	}
 }
 

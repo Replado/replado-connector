@@ -18,31 +18,31 @@ const uiHTML = `<!doctype html>
     </div>
     <span id="pill" class="pill" role="status"></span>
   </div>
-  <div id="tabs" class="tabs" role="tablist" aria-label="Bereiche" hidden>
+  <div id="tabs" class="tabs gone" role="tablist" aria-label="Bereiche">
     <button type="button" role="tab" id="tab-overview" aria-controls="view-overview" data-view="overview">Übersicht</button><button type="button" role="tab" id="tab-folders" aria-controls="view-folders" data-view="folders">Ordner <span id="folder-count" class="count"></span></button><button type="button" role="tab" id="tab-log" aria-controls="view-log" data-view="log">Protokoll</button>
   </div>
 </div>
 <div class="main" id="main" data-reopen="REOPEN">
-  <div id="outdated" class="notice" role="status" hidden></div>
-  <div id="error" class="alert" role="alert" hidden></div>
+  <div id="outdated" class="notice gone" role="status"></div>
+  <div id="error" class="alert gone" role="alert"></div>
 
-  <div id="setup" class="card narrow" aria-labelledby="h-login" hidden>
+  <div id="setup" class="card narrow gone" aria-labelledby="h-login">
     <h1 id="h-login">Mit Replado verbinden</h1>
-    <p id="login-notice" class="alert" role="status" hidden></p>
+    <p id="login-notice" class="alert gone" role="status"></p>
     <p class="muted">Melden Sie sich mit Ihrem Replado-Zugang an. Das geht nur als Administrator.</p>
     <form id="login">
       <label>Adresse Ihres Replado<input id="server" type="url" autocomplete="url" required placeholder="https://ihr-name.replado.cloud" aria-describedby="server-hint"><span id="server-hint" class="hint">So, wie Sie Replado im Browser öffnen, zum Beispiel https://ihr-name.replado.cloud oder http://192.168.1.20:8000</span></label>
       <label>E-Mail<input id="email" type="email" autocomplete="username" required placeholder="name@ihre-firma.de"></label>
       <label>Passwort<input id="password" type="password" autocomplete="current-password" required></label>
-      <label id="code-label" hidden>Code aus der Authenticator-App<input id="code" inputmode="numeric" autocomplete="one-time-code"></label>
+      <label id="code-label" class="gone">Code aus der Authenticator-App<input id="code" inputmode="numeric" autocomplete="one-time-code"></label>
       <button type="submit" id="login-button" class="wide">Anmelden</button>
-      <button type="button" id="cancel-login" class="link wide" hidden>Abbrechen</button>
+      <button type="button" id="cancel-login" class="link wide gone">Abbrechen</button>
     </form>
   </div>
 
-  <div id="view-overview" class="view" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1" hidden>
-    <p id="installed" class="notice" role="status" hidden></p>
-    <div id="first-folder" class="card highlight" hidden>
+  <div id="view-overview" class="view gone" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1">
+    <p id="installed" class="notice gone" role="status"></p>
+    <div id="first-folder" class="card highlight gone">
       <h2>Nächster Schritt: Ordner freigeben</h2>
       <p>Geben Sie den Datenordner Ihrer Software frei. Erst dann kann Replado dort nachsehen.</p>
       <button type="button" id="first-folder-button">Ordner freigeben</button>
@@ -51,26 +51,26 @@ const uiHTML = `<!doctype html>
       <h2>Verbindung</h2>
       <p id="connected-text"></p>
       <p id="contact"></p>
-      <button type="button" id="relogin" hidden>Neu anmelden</button>
+      <button type="button" id="relogin" class="gone">Neu anmelden</button>
     </div>
     <div class="card">
       <h2>Daten</h2>
       <p id="scan-text"></p>
-      <p id="unreadable" class="alert" hidden></p>
+      <p id="unreadable" class="alert gone"></p>
       <p id="folder-summary" class="muted"></p>
       <button type="button" id="rescan" class="secondary">Jetzt neu einlesen</button>
     </div>
     <div class="card">
       <h2>Automatischer Start</h2>
       <p id="autostart-text"></p>
-      <button type="button" id="autostart-repair" hidden>Automatischen Start einrichten</button>
-      <button type="button" id="autostart-more" class="link" aria-expanded="false" aria-controls="autostart-steps" hidden></button>
-      <p id="autostart-intro" hidden></p>
-      <ol id="autostart-steps" hidden></ol>
-      <p id="autostart-hint" class="small muted" hidden></p>
+      <button type="button" id="autostart-repair" class="gone">Automatischen Start einrichten</button>
+      <button type="button" id="autostart-more" class="link gone" aria-expanded="false" aria-controls="autostart-steps"></button>
+      <p id="autostart-intro" class="gone"></p>
+      <ol id="autostart-steps" class="gone"></ol>
+      <p id="autostart-hint" class="small muted gone"></p>
     </div>
     <p class="footer-actions"><button type="button" id="logout" class="link">Abmelden und Verbindung trennen</button></p>
-    <div id="leave" class="card" role="group" aria-labelledby="h-leave" hidden>
+    <div id="leave" class="card gone" role="group" aria-labelledby="h-leave">
       <h2 id="h-leave">Verbindung wirklich trennen?</h2>
       <p>Replado kann dann nicht mehr auf diesem Rechner nachsehen. In Replado verschwinden der Eintrag dieses Rechners und seine festen Zuordnungen zu Kunden. Die Kunden selbst bleiben. Das Trennen lässt sich nicht rückgängig machen.</p>
       <p>Die Dateien Ihrer Software und die Liste der freigegebenen Ordner bleiben unverändert.</p>
@@ -80,7 +80,7 @@ const uiHTML = `<!doctype html>
     </div>
   </div>
 
-  <div id="view-folders" class="view" role="tabpanel" aria-labelledby="tab-folders" tabindex="-1" hidden>
+  <div id="view-folders" class="view gone" role="tabpanel" aria-labelledby="tab-folders" tabindex="-1">
     <div class="card">
       <div class="card-head">
         <h2>Freigegebene Ordner</h2>
@@ -88,33 +88,33 @@ const uiHTML = `<!doctype html>
       </div>
       <p class="muted">Der Connector liest nur diese Ordner. Er durchsucht nicht den ganzen Rechner und ändert keine Dateien.</p>
       <ul id="folders" class="list"></ul>
-      <p id="no-folders" class="empty" hidden>Noch kein Ordner freigegeben.</p>
+      <p id="no-folders" class="empty gone">Noch kein Ordner freigegeben.</p>
     </div>
-    <div id="add-panel" class="card" hidden>
+    <div id="add-panel" class="card gone">
       <h2>Ordner hinzufügen</h2>
       <label for="path">Ordner</label>
       <input id="path" placeholder="z. B. C:\Topfakt\Daten">
       <div class="actions">
         <button type="button" id="browse" class="secondary">Ordner suchen</button><button type="button" id="check">Prüfen</button><button type="button" id="close-add" class="link">Abbrechen</button>
       </div>
-      <div id="browser" class="browser" hidden>
+      <div id="browser" class="browser gone">
         <p id="browser-path" class="mono"></p>
         <ul id="browser-list" class="list"></ul>
         <div class="actions">
           <button type="button" id="browser-up" class="secondary">Eine Ebene höher</button><button type="button" id="browser-pick">Diesen Ordner wählen</button>
         </div>
       </div>
-      <div id="preview" class="preview" hidden>
+      <div id="preview" class="preview gone">
         <h3>Gefunden in <span id="preview-path" class="mono"></span></h3>
         <ul id="preview-list" class="list"></ul>
-        <p id="preview-empty" class="muted" hidden>In diesem Ordner wurde keine Datenbank gefunden. Bitte den Datenordner der Software wählen.</p>
+        <p id="preview-empty" class="muted gone">In diesem Ordner wurde keine Datenbank gefunden. Bitte den Datenordner der Software wählen.</p>
         <label class="confirm"><input type="checkbox" id="confirm"> <span id="confirm-text"></span></label>
         <button type="button" id="add" disabled>Ordner freigeben</button>
       </div>
     </div>
   </div>
 
-  <div id="view-log" class="view" role="tabpanel" aria-labelledby="tab-log" tabindex="-1" hidden>
+  <div id="view-log" class="view gone" role="tabpanel" aria-labelledby="tab-log" tabindex="-1">
     <div class="card">
       <div class="card-head">
         <h2>Protokoll</h2>
@@ -129,8 +129,8 @@ const uiHTML = `<!doctype html>
       </div>
       <p class="muted">Was der Connector gelesen und an Replado geschickt hat, die neuesten Einträge oben. Inhalte stehen hier nicht, nur Tabelle und Zeilenzahl.</p>
       <ul id="log" class="log"></ul>
-      <p id="no-log" class="empty" hidden>Keine Einträge.</p>
-      <button type="button" id="more-log" class="secondary" hidden>Ältere Einträge anzeigen</button>
+      <p id="no-log" class="empty gone">Keine Einträge.</p>
+      <button type="button" id="more-log" class="secondary gone">Ältere Einträge anzeigen</button>
       <p class="small muted">Der Connector behält nur die jüngsten Einträge, insgesamt höchstens etwa 2 MB. Ältere löscht er selbst.</p>
     </div>
   </div>
@@ -141,7 +141,7 @@ const uiHTML = `<!doctype html>
 `
 
 const uiCSS = `* { box-sizing: border-box; }
-[hidden] { display: none !important; }
+.gone { display: none !important; }
 html { background: #f4f5f2; }
 body { margin: 0; background: #f4f5f2; color: #1d231f; font: 16px/1.5 "Segoe UI", system-ui, -apple-system, Tahoma, sans-serif; }
 .top { background: #ffffff; border-bottom: 1px solid #e1e5df; }
@@ -161,7 +161,7 @@ body { margin: 0; background: #f4f5f2; color: #1d231f; font: 16px/1.5 "Segoe UI"
 .tabs { white-space: nowrap; overflow-x: auto; }
 .tabs button { background: transparent; color: #4a524c; border: 0; border-bottom: 3px solid transparent; border-radius: 0; margin: 0 22px 0 0; padding: 10px 2px 9px; font-weight: 600; }
 .tabs button:hover { color: #1d231f; background: transparent; }
-.tabs button[aria-selected="true"] { color: #1f5c46; border-bottom-color: #1f5c46; }
+.tabs button.chosen { color: #1f5c46; border-bottom-color: #1f5c46; }
 .count { display: inline-block; min-width: 22px; padding: 0 7px; margin-left: 4px; border-radius: 999px; background: #eef0ec; color: #4a524c; font-size: 13px; line-height: 20px; text-align: center; }
 .count:empty { display: none; }
 .main { padding-top: 8px; padding-bottom: 40px; }
@@ -188,7 +188,7 @@ input, select { font: inherit; padding: 9px 12px; border: 1px solid #c9cec6; bor
 input:focus, select:focus, button:focus { outline: 3px solid #9cc9b3; outline-offset: 1px; }
 .tabs button:focus { outline-offset: -3px; }
 button:focus:not(:focus-visible) { outline: 0; }
-button { font: inherit; font-weight: 600; padding: 9px 18px; margin: 4px 8px 4px 0; border-radius: 9px; border: 1px solid #1f5c46; background: #1f5c46; color: #ffffff; cursor: pointer; }
+button { overflow: visible; font: inherit; font-weight: 600; padding: 9px 18px; margin: 4px 8px 4px 0; border-radius: 9px; border: 1px solid #1f5c46; background: #1f5c46; color: #ffffff; cursor: pointer; }
 button:hover { background: #184a38; }
 button.secondary { background: #ffffff; color: #1d231f; border-color: #c9cec6; }
 button.secondary:hover { background: #f4f5f2; }
@@ -244,7 +244,7 @@ button[disabled] { opacity: 0.5; cursor: default; }
   button.link, button.link:hover { background: transparent; border-color: transparent; color: #8fd3b4; }
   .tabs button, .tabs button:hover { color: #a5ada6; background: transparent; border-color: transparent; }
   .tabs button:hover { color: #e9ece8; }
-  .tabs button[aria-selected="true"] { color: #8fd3b4; border-bottom-color: #8fd3b4; }
+  .tabs button.chosen { color: #8fd3b4; border-bottom-color: #8fd3b4; }
   .count, .pill { background: #262c27; color: #c9cfca; }
   .pill.ok { background: #1d3229; color: #8fd3b4; }
   .pill.warn { background: #3a1f1d; color: #f19189; }
@@ -315,8 +315,8 @@ const uiJS = `(function () {
   try { view = window.sessionStorage.getItem('replado-view') || 'overview'; } catch (e) {}
 
   function show(node, visible) {
-    if (visible) node.removeAttribute('hidden'); else node.setAttribute('hidden', 'hidden');
-    node.style.display = visible ? '' : 'none';
+    var rest = (' ' + node.className + ' ').replace(' gone ', ' ').replace(/^ +| +$/g, '');
+    node.className = visible ? rest : (rest ? rest + ' gone' : 'gone');
   }
 
   function disable(node, off) {
@@ -333,6 +333,7 @@ const uiJS = `(function () {
   function showError(message) {
     setText($('error'), message || '');
     show($('error'), !!message);
+    if (message) window.scrollTo(0, 0);
   }
 
   function reopen(first) {
@@ -370,6 +371,12 @@ const uiJS = `(function () {
     return m[3] + '.' + m[2] + '.' + m[1] + ', ' + m[4] + ':' + m[5];
   }
 
+  function jumpTo(id) {
+    window.setTimeout(function () {
+      try { $(id).focus(); } catch (e) {}
+    }, 0);
+  }
+
   function select(next, focus) {
     var known = false;
     for (var i = 0; i < VIEWS.length; i++) if (VIEWS[i] === next) known = true;
@@ -381,9 +388,10 @@ const uiJS = `(function () {
       var active = name === view;
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
       tab.tabIndex = active ? 0 : -1;
+      tab.className = active ? 'chosen' : '';
       show($('view-' + name), active && ready());
     }
-    if (focus) $('tab-' + view).focus();
+    if (focus) jumpTo('tab-' + view);
     if (view === 'log') loadLog();
   }
 
@@ -428,10 +436,10 @@ const uiJS = `(function () {
     $('autostart-more').setAttribute('aria-expanded', open ? 'true' : 'false');
     show($('autostart-intro'), !!a.alert && steps.length > 0);
     setText($('autostart-intro'), a.more + ':');
+    $('autostart-steps').className = steps.length > 1 ? 'steps' : 'list mono';
     show($('autostart-steps'), open);
     show($('autostart-hint'), open && !!a.hint);
     setText($('autostart-hint'), a.hint);
-    $('autostart-steps').className = steps.length > 1 ? 'steps' : 'list mono';
     setText($('autostart-steps'), '');
     each(steps, function (step) { $('autostart-steps').appendChild(el('li', step)); });
   }
@@ -507,12 +515,12 @@ const uiJS = `(function () {
     relogin = wanted;
     showError('');
     render(state);
-    if (wanted) $('password').focus(); else $('relogin').focus();
+    jumpTo(wanted ? 'password' : 'relogin');
   }
 
   function askLeave(wanted) {
     show($('leave'), wanted);
-    $(wanted ? 'leave-cancel' : 'logout').focus();
+    jumpTo(wanted ? 'leave-cancel' : 'logout');
   }
 
   function run(action, data, after) {
@@ -603,7 +611,7 @@ const uiJS = `(function () {
   function openAdd() {
     select('folders', false);
     show($('add-panel'), true);
-    $('path').focus();
+    jumpTo('path');
   }
 
   function closeAdd() {
@@ -627,6 +635,13 @@ const uiJS = `(function () {
     select(VIEWS[index], true);
   }
 
+  function submitOnEnter(event) {
+    event = event || window.event;
+    if (event.keyCode !== 13 || event.srcElement.tagName !== 'INPUT') return true;
+    if (!$('login-button').disabled) $('login').onsubmit();
+    return false;
+  }
+
   function start() {
     again = $('main').getAttribute('data-reopen');
     $('login').onsubmit = function (event) {
@@ -637,8 +652,8 @@ const uiJS = `(function () {
         disable($('login-button'), false);
         if (r.second_factor) {
           show($('code-label'), true);
-          $('code').focus();
           showError(r.message);
+          jumpTo('code');
           return;
         }
         $('password').value = '';
@@ -654,6 +669,7 @@ const uiJS = `(function () {
       });
       return false;
     };
+    if (!('noValidate' in $('login'))) $('login').onkeypress = submitOnEnter;
     for (var i = 0; i < VIEWS.length; i++) {
       $('tab-' + VIEWS[i]).onclick = function () { select(this.getAttribute('data-view'), false); };
       $('tab-' + VIEWS[i]).onkeydown = tabKeys;
